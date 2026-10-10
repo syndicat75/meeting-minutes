@@ -9,6 +9,7 @@ import {
   CategoryClassificationSuggestion,
   DetectedAgenda,
   MeetingRow,
+  DEFAULT_MEETING_CATEGORIES,
 } from '../types/meetingUniversal';
 import { Meeting, TranscriptSegment, ManualEntry } from '../types/meeting';
 import { logger } from '../utils/logger';
@@ -32,7 +33,7 @@ export async function requestAiCategoryClassification(
 
   const availableCategories = meeting.meetingCategories && meeting.meetingCategories.length > 0
     ? meeting.meetingCategories
-    : ['개회', '보고사항', '논의', '질의', '답변', '의견', '결정사항', '조치사항', '폐회'];
+    : DEFAULT_MEETING_CATEGORIES;
 
   try {
     const res = await fetch('/api/ai/classify-categories', {
@@ -65,19 +66,22 @@ export async function requestAiCategoryClassification(
   return items.map((it) => {
     let cat = '논의';
     const t = it.text;
-    if (t.includes('개회') || t.includes('시작') || t.includes('참석')) cat = '개회';
-    else if (t.includes('보고') || t.includes('현황') || t.includes('진행사항')) cat = '보고사항';
+    if (t.includes('개회') || t.includes('시작하겠') || t.includes('시작합') || t.includes('시작') || t.includes('참석')) cat = '개회';
+    else if (t.includes('안건') || t.includes('상정') || t.includes('심의안건') || t.includes('의안') || t.includes('대책')) cat = '안건';
+    else if (t.includes('보고') || t.includes('현황') || t.includes('진행사항') || t.includes('경과')) cat = '보고사항';
+    else if (t.includes('문제') || t.includes('애로') || t.includes('위험')) cat = '문제점';
     else if (t.includes('질문') || t.includes('궁금') || t.endsWith('?')) cat = '질의';
     else if (t.includes('답변') || t.includes('설명')) cat = '답변';
-    else if (t.includes('결정') || t.includes('확정') || t.includes('합의')) cat = '결정사항';
-    else if (t.includes('조치') || t.includes('추진') || t.includes('실행')) cat = '조치사항';
-    else if (t.includes('폐회') || t.includes('마치')) cat = '폐회';
+    else if (t.includes('결정') || t.includes('확정') || t.includes('합의') || t.includes('의결')) cat = '결정사항';
+    else if (t.includes('조치') || t.includes('추진') || t.includes('실행') || t.includes('Action') || t.includes('과제')) cat = 'Action Item';
+    else if (t.includes('기타') || t.includes('추가의견') || t.includes('자유의견')) cat = '기타의견';
+    else if (t.includes('폐회') || t.includes('마치') || t.includes('종료')) cat = '폐회';
 
     return {
       targetId: it.id,
       suggestedCategory: cat,
-      confidence: 0.7,
-      reason: '키워드 분석',
+      confidence: 0.75,
+      reason: '문맥 키워드 분석',
     };
   });
 }
@@ -182,7 +186,7 @@ export async function requestAiMeetingStructure(
 
   const availableCategories = meeting.meetingCategories && meeting.meetingCategories.length > 0
     ? meeting.meetingCategories
-    : ['보고사항', '논의', '결정사항', '조치사항'];
+    : DEFAULT_MEETING_CATEGORIES;
 
   try {
     const res = await fetch('/api/ai/structure-meeting-rows', {

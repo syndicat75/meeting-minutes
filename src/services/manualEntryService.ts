@@ -42,11 +42,16 @@ export function createNewManualEntry(params: {
   isImportant?: boolean;
   order: number;
   userId?: string;
+  agendaId?: string;
+  agendaTitle?: string;
+  category?: string;
 }): ManualEntry {
   logger.info('createNewManualEntry called', {
     speakerName: params.speakerName,
     hasTimestamp: typeof params.timestampSeconds === 'number',
     order: params.order,
+    agendaTitle: params.agendaTitle,
+    category: params.category,
   });
 
   const now = new Date().toISOString();
@@ -62,6 +67,9 @@ export function createNewManualEntry(params: {
     isOfficial: params.isOfficial !== undefined ? params.isOfficial : true,
     isImportant: Boolean(params.isImportant),
     order: params.order,
+    agendaId: params.agendaId,
+    agendaTitle: params.agendaTitle,
+    category: params.category,
     createdAt: now,
     updatedAt: now,
     createdBy: params.userId || 'local_user',

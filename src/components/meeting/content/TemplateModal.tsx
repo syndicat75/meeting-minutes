@@ -23,6 +23,7 @@ import {
   saveCustomTemplate,
   deleteCustomTemplate,
   BUILT_IN_MEETING_TEMPLATES,
+  DEFAULT_MEETING_CATEGORIES,
 } from '../../../config/meetingTemplates';
 import { Meeting } from '../../../types/meeting';
 
@@ -84,7 +85,7 @@ export const TemplateModal: React.FC<TemplateModalProps> = ({
       icon: customIcon,
       categories: currentMeeting.meetingCategories && currentMeeting.meetingCategories.length > 0
         ? [...currentMeeting.meetingCategories]
-        : ['보고사항', '논의', '결정사항', '조치사항'],
+        : [...DEFAULT_MEETING_CATEGORIES],
       defaultColumns: currentMeeting.meetingColumns && currentMeeting.meetingColumns.length > 0
         ? [...currentMeeting.meetingColumns]
         : selectedTemplate.defaultColumns,

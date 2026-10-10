@@ -10,6 +10,7 @@ import {
   MeetingAgenda,
   ColumnDefinition,
   MeetingViewSettings,
+  DEFAULT_MEETING_CATEGORIES,
 } from './meetingUniversal';
 
 /**
@@ -126,6 +127,9 @@ export interface ManualEntry {
   updatedAt: string; // ISO String
   createdBy?: string;
   updatedBy?: string;
+  agendaId?: string; // 연동된 안건 ID (선택)
+  agendaTitle?: string; // 연동된 안건 제목
+  category?: string; // 발언 구분 (개회, 논의, 보고사항, 안건, 결정사항 등)
 }
 
 /**
@@ -508,19 +512,7 @@ export function createDefaultMeeting(
     contentRows: defaultContentRows,
     meetingRows: defaultMeetingRows,
     meetingTemplateId: templateId,
-    meetingCategories: [
-      '보고사항',
-      '진행사항',
-      '문제점',
-      '논의',
-      '질의',
-      '답변',
-      '의견',
-      '결정사항',
-      '조치사항',
-      '기타의견',
-      '폐회',
-    ],
+    meetingCategories: [...DEFAULT_MEETING_CATEGORIES],
     attendees: defaultAttendees,
     manualEntries: [],
     freeformMemo: '',

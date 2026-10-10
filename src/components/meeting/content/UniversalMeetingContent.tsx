@@ -39,6 +39,7 @@ import {
   MeetingAgenda,
   ContentViewMode,
   MeetingTemplate,
+  DEFAULT_MEETING_CATEGORIES,
 } from '../../../types/meetingUniversal';
 import { Meeting, ManualActionItem } from '../../../types/meeting';
 import { CategoryManagementModal } from './CategoryManagementModal';
@@ -78,7 +79,23 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
 
   const rows: MeetingRow[] = meeting.meetingRows || [];
   const columns: ColumnDefinition[] = meeting.meetingColumns || [];
-  const categories: string[] = meeting.meetingCategories || [];
+  const categories: string[] = React.useMemo(() => {
+    const raw = meeting.meetingCategories || [];
+    if (raw.length === 0) return DEFAULT_MEETING_CATEGORIES;
+    const hasGaewhe = raw.includes('개회');
+    const hasAngun = raw.includes('안건');
+    if (!hasGaewhe || !hasAngun) {
+      const merged: string[] = [];
+      for (const def of DEFAULT_MEETING_CATEGORIES) {
+        if (!merged.includes(def)) merged.push(def);
+      }
+      for (const c of raw) {
+        if (!merged.includes(c)) merged.push(c);
+      }
+      return merged;
+    }
+    return raw;
+  }, [meeting.meetingCategories]);
   const agendas: MeetingAgenda[] = meeting.meetingAgendas || [];
 
   // 뷰 모드 변경
@@ -111,9 +128,20 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
     });
   };
 
-  // 행 추가 모달 열기
-  const handleOpenAddRow = () => {
-    setEditingRow(null);
+  // 행 추가 모달 열기 (안건 프리셋 지원)
+  const handleOpenAddRow = (presetAgenda?: { id: string; title: string }) => {
+    if (presetAgenda) {
+      setEditingRow({
+        id: '',
+        order: rows.length,
+        category: '논의',
+        agendaId: presetAgenda.id,
+        agendaTitle: presetAgenda.title,
+        content: '',
+      });
+    } else {
+      setEditingRow(null);
+    }
     setIsRowModalOpen(true);
   };
 
@@ -829,6 +857,15 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                       <span>{ag.title}</span>
                       <span className="text-xs font-normal text-slate-500">({agRows.length}개 항목)</span>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddRow(ag)}
+                      className="text-xs px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-lg text-blue-700 font-semibold flex items-center gap-1 shadow-xs transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ 이 안건에 항목 추가</span>
+                    </button>
                   </div>
 
                   <div className="divide-y divide-slate-100 p-2">

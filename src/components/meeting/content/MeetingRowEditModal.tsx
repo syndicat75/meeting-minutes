@@ -21,7 +21,12 @@ import {
   Layers,
   Sparkles,
 } from 'lucide-react';
-import { MeetingRow, ColumnDefinition, MeetingAgenda } from '../../../types/meetingUniversal';
+import {
+  MeetingRow,
+  ColumnDefinition,
+  MeetingAgenda,
+  DEFAULT_MEETING_CATEGORIES,
+} from '../../../types/meetingUniversal';
 import { Attendee } from '../../../types/meeting';
 
 interface MeetingRowEditModalProps {
@@ -47,7 +52,40 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
 }) => {
   const isEditing = Boolean(row);
 
-  const [category, setCategory] = useState<string>(categories[0] || '논의');
+  // 기본 공통 구분 목록(DEFAULT_MEETING_CATEGORIES: 개회, 보고사항, 안건, 진행사항, 문제점, 논의, 결정사항, Action Item, 기타의견, 폐회)을
+  // 최우선 순서로 배치하고, 회의별 사용자 정의 구분 및 현재 항목의 구분을 포함하여 목록 구성
+  const categoryOptions = React.useMemo(() => {
+    const baseList = categories && categories.length > 0 ? categories : DEFAULT_MEETING_CATEGORIES;
+    const result: string[] = [];
+
+    // 만약 baseList가 표준 템플릿(보고사항, 논의 등 포함)이면서 '개회'나 '안건'이 누락된 구 버전 데이터일 경우,
+    // DEFAULT_MEETING_CATEGORIES의 순서를 최우선 순서로 배치
+    const hasBaseStandard = baseList.includes('보고사항') && baseList.includes('논의');
+    if (hasBaseStandard) {
+      for (const cat of DEFAULT_MEETING_CATEGORIES) {
+        if (!result.includes(cat)) result.push(cat);
+      }
+      for (const cat of baseList) {
+        if (!result.includes(cat)) result.push(cat);
+      }
+    } else {
+      // 템플릿에 특화된 고유 순서가 있는 경우 (예: 위험성평가위원회)
+      for (const cat of baseList) {
+        if (!result.includes(cat)) result.push(cat);
+      }
+      for (const cat of DEFAULT_MEETING_CATEGORIES) {
+        if (!result.includes(cat)) result.push(cat);
+      }
+    }
+
+    // 현재 수정 중인 항목의 구분이 옵션 목록에 없다면 보존하여 추가
+    if (row?.category && !result.includes(row.category) && row.category !== '__direct__') {
+      result.push(row.category);
+    }
+    return result;
+  }, [categories, row]);
+
+  const [category, setCategory] = useState<string>(categoryOptions[0] || '개회');
   const [isDirectCategory, setIsDirectCategory] = useState(false);
   const [directCategoryInput, setDirectCategoryInput] = useState('');
 
@@ -68,9 +106,10 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
 
   useEffect(() => {
     if (row) {
-      if (categories.includes(row.category)) {
+      if (categoryOptions.includes(row.category)) {
         setCategory(row.category);
         setIsDirectCategory(false);
+        setDirectCategoryInput('');
       } else {
         setCategory('__direct__');
         setIsDirectCategory(true);
@@ -225,7 +264,56 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
 
         {/* 모달 본문 */}
         <div className="p-6 space-y-4 overflow-y-auto flex-1 text-xs">
-          {/* 1. 구분 및 화자 (기본 필수) */}
+          {/* 1. 상위 안건 (Agenda) 선택 */}
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5">
+            <label className="block text-xs font-bold text-slate-800 flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-blue-600" />
+                <span>안건 (Agenda) 선택</span>
+              </span>
+              <span className="text-[11px] text-slate-500 font-normal">
+                {agendaId ? (agendaTitle ? `연동됨: ${agendaTitle}` : '선택됨') : '안건 미지정 (공통/개회·폐회)'}
+              </span>
+            </label>
+            <div className="flex gap-2">
+              <select
+                value={agendaId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setAgendaId(id);
+                  if (id === '__direct__') {
+                    setAgendaTitle('');
+                  } else {
+                    const found = agendas.find((a) => a.id === id);
+                    if (found) setAgendaTitle(found.title);
+                    else setAgendaTitle('');
+                  }
+                }}
+                className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs font-medium"
+              >
+                <option value="">공통 / 안건 미지정 (개회, 폐회 등)</option>
+                {agendas.map((ag) => (
+                  <option key={ag.id} value={ag.id}>
+                    {ag.title}
+                  </option>
+                ))}
+                <option value="__direct__">+ 안건 직접 입력...</option>
+              </select>
+
+              {agendaId === '__direct__' && (
+                <input
+                  type="text"
+                  placeholder="새 안건 제목 입력"
+                  value={agendaTitle}
+                  onChange={(e) => setAgendaTitle(e.target.value)}
+                  className="w-full p-2 bg-white border border-blue-400 rounded-lg text-xs"
+                  autoFocus
+                />
+              )}
+            </div>
+          </div>
+
+          {/* 2. 구분 및 화자 (기본 필수) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* 구분 (Category) */}
             <div>
@@ -237,6 +325,7 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
               {!isDirectCategory ? (
                 <div className="space-y-1">
                   <select
+                    id="meeting-row-category-select"
                     value={category}
                     onChange={(e) => {
                       if (e.target.value === '__direct__') {
@@ -247,7 +336,7 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
                     }}
                     className="w-full p-2.5 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800 focus:ring-2 focus:ring-blue-500"
                   >
-                    {categories.map((cat) => (
+                    {categoryOptions.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
@@ -397,41 +486,8 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
             />
           </div>
 
-          {/* 3. 안건 및 결정사항 (선택) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                상위 안건 (Agenda)
-              </label>
-              {agendas.length > 0 ? (
-                <select
-                  value={agendaId}
-                  onChange={(e) => {
-                    const id = e.target.value;
-                    setAgendaId(id);
-                    const found = agendas.find((a) => a.id === id);
-                    if (found) setAgendaTitle(found.title);
-                  }}
-                  className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs"
-                >
-                  <option value="">안건 미지정</option>
-                  {agendas.map((ag) => (
-                    <option key={ag.id} value={ag.id}>
-                      {ag.title}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  placeholder="안건명 입력 (예: 안건 1. 설비 교체안)"
-                  value={agendaTitle}
-                  onChange={(e) => setAgendaTitle(e.target.value)}
-                  className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs"
-                />
-              )}
-            </div>
-
+          {/* 3. 합의 및 결정사항 (선택) */}
+          <div className="pt-2 border-t border-slate-100">
             <div>
               <label className="block text-[11px] font-semibold text-slate-700 mb-1 flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -439,7 +495,7 @@ export const MeetingRowEditModal: React.FC<MeetingRowEditModalProps> = ({
               </label>
               <input
                 type="text"
-                placeholder="해당 발언 또는 논의의 결정사항"
+                placeholder="해당 발언 또는 논의의 결정사항 (예: 8월 말까지 현장 점검 완료 의결)"
                 value={decision}
                 onChange={(e) => setDecision(e.target.value)}
                 className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs"

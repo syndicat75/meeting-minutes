@@ -17,7 +17,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { DEFAULT_RECOMMENDED_CATEGORIES } from '../../../config/meetingTemplates';
+import { DEFAULT_RECOMMENDED_CATEGORIES, DEFAULT_MEETING_CATEGORIES } from '../../../config/meetingTemplates';
 
 interface CategoryManagementModalProps {
   isOpen: boolean;
@@ -36,6 +36,14 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
   const [newCatInput, setNewCatInput] = useState('');
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editingText, setEditingText] = useState('');
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setList([...categories]);
+      setNewCatInput('');
+      setEditingIndex(null);
+    }
+  }, [isOpen, categories]);
 
   if (!isOpen) return null;
 
@@ -86,8 +94,8 @@ export const CategoryManagementModal: React.FC<CategoryManagementModalProps> = (
   };
 
   const handleResetToStandard = () => {
-    if (confirm('기본 표준 추천 구분 목록으로 초기화하시겠습니까?')) {
-      setList([...DEFAULT_RECOMMENDED_CATEGORIES.slice(0, 12)]);
+    if (confirm('기본 표준 구분 목록(개회, 보고사항, 안건, 진행사항, 문제점, 논의, 결정사항, Action Item, 기타의견, 폐회)으로 초기화하시겠습니까?')) {
+      setList([...DEFAULT_MEETING_CATEGORIES]);
     }
   };
 

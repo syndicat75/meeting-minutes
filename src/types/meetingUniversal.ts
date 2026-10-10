@@ -8,6 +8,33 @@
 import { EntrySource } from './meeting';
 
 /**
+ * 범용 기본 구분 목록 (단일 공통 정의)
+ * 순서:
+ * 1. 개회
+ * 2. 보고사항
+ * 3. 안건
+ * 4. 진행사항
+ * 5. 문제점
+ * 6. 논의
+ * 7. 결정사항
+ * 8. Action Item
+ * 9. 기타의견
+ * 10. 폐회
+ */
+export const DEFAULT_MEETING_CATEGORIES: string[] = [
+  '개회',
+  '보고사항',
+  '안건',
+  '진행사항',
+  '문제점',
+  '논의',
+  '결정사항',
+  'Action Item',
+  '기타의견',
+  '폐회',
+];
+
+/**
  * 회의록 본문의 기본 단위: 회의록 항목 (Row)
  */
 export interface MeetingRow {

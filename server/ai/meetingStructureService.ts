@@ -188,17 +188,20 @@ ${JSON.stringify(
   return input.items.map((it) => {
     let cat = '논의';
     const t = it.text;
-    if (t.includes('개회') || t.includes('시작하겠') || t.includes('참석해 주셔서')) cat = '개회';
-    else if (t.includes('보고') || t.includes('진행사항') || t.includes('현황')) cat = '보고사항';
+    if (t.includes('개회') || t.includes('시작하겠') || t.includes('시작합') || t.includes('시작') || t.includes('참석해 주셔서') || t.includes('자리해')) cat = '개회';
+    else if (t.includes('안건') || t.includes('상정') || t.includes('심의안건') || t.includes('의안') || t.includes('대책')) cat = '안건';
+    else if (t.includes('보고') || t.includes('진행사항') || t.includes('현황') || t.includes('경과')) cat = '보고사항';
+    else if (t.includes('문제') || t.includes('애로') || t.includes('위험')) cat = '문제점';
     else if (t.includes('질문') || t.includes('궁금') || t.includes('어떻게 됩니까') || t.endsWith('?')) cat = '질의';
     else if (t.includes('답변') || t.includes('설명드리') || t.includes('그 부분은')) cat = '답변';
     else if (t.includes('결정') || t.includes('확정') || t.includes('합의') || t.includes('의결')) cat = '결정사항';
-    else if (t.includes('조치') || t.includes('실행') || t.includes('진행하겠')) cat = '조치사항';
-    else if (t.includes('마치겠') || t.includes('종료') || t.includes('폐회')) cat = '폐회';
+    else if (t.includes('조치') || t.includes('실행') || t.includes('진행하겠') || t.includes('Action') || t.includes('과제')) cat = 'Action Item';
+    else if (t.includes('기타') || t.includes('추가의견') || t.includes('자유의견')) cat = '기타의견';
+    else if (t.includes('마치겠') || t.includes('종료') || t.includes('폐회') || t.includes('수고하셨')) cat = '폐회';
     return {
       id: it.id,
       suggestedCategory: cat,
-      confidence: 0.7,
+      confidence: 0.75,
       reason: '키워드 기반 기본 분류',
     };
   });

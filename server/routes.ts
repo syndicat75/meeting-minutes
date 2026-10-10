@@ -796,9 +796,9 @@ apiRouter.post(
 
       const meetingTitle = String(req.body.meetingTitle || '').trim();
       const agenda = String(req.body.agenda || '').trim();
-      const availableCategories = Array.isArray(req.body.availableCategories)
+      const availableCategories = Array.isArray(req.body.availableCategories) && req.body.availableCategories.length > 0
         ? req.body.availableCategories
-        : ['개회', '보고사항', '논의', '질의', '답변', '결정사항', '조치사항', '폐회'];
+        : ['개회', '보고사항', '안건', '진행사항', '문제점', '논의', '결정사항', 'Action Item', '기타의견', '폐회'];
       const items = Array.isArray(req.body.items) ? req.body.items : [];
 
       const result = await classifyCategoriesWithAI({
@@ -891,9 +891,9 @@ apiRouter.post(
       const department = String(req.body.department || '').trim();
       const date = String(req.body.date || '').trim();
       const attendees = Array.isArray(req.body.attendees) ? req.body.attendees : [];
-      const availableCategories = Array.isArray(req.body.availableCategories)
+      const availableCategories = Array.isArray(req.body.availableCategories) && req.body.availableCategories.length > 0
         ? req.body.availableCategories
-        : ['보고사항', '논의', '결정사항', '조치사항'];
+        : ['개회', '보고사항', '안건', '진행사항', '문제점', '논의', '결정사항', 'Action Item', '기타의견', '폐회'];
       const fullTranscript = String(req.body.fullTranscript || '').trim();
       const manualEntries = Array.isArray(req.body.manualEntries) ? req.body.manualEntries : [];
       const existingRows = Array.isArray(req.body.existingRows) ? req.body.existingRows : [];

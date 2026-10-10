@@ -1,9 +1,11 @@
 /**
  * @file src/components/meeting/tabs/ManualEntryTab.tsx
  * @description 회의내용 직접 입력(사람이 직접 키보드로 작성) 전용 탭 컴포넌트.
- * 녹음 기반 AI 전사와 독립적이거나 병행하여 사용할 수 있으며,
- * 자유 메모, 화자별 구조화 발언 입력, 타임스탬프 연동, Action Item 직접 관리,
- * 실시간 자동 저장 및 AI 회의록 정리(요약 생성) 기능을 지원합니다.
+ * 기본 정보에서 사전 입력한 안건과 참석자(화자)를 바탕으로,
+ * "1단계: 안건 선택 ➔ 2단계: 안건별 화자 선택 ➔ 3단계: 화자의 발언 입력"의
+ * 체계적이고 직관적인 흐름을 지원합니다.
+ * 또한 안건별 그룹 모아보기, 시간순 전체보기, 타임스탬프 연동, Action Item 등록,
+ * 실시간 자동 저장 및 본문 표(MeetingRows) 연동 기능을 제공합니다.
  */
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -35,6 +37,12 @@ import {
   RotateCcw,
   Layers,
   ChevronRight,
+  ListTodo,
+  Tag,
+  ArrowRight,
+  FolderOpen,
+  Send,
+  Users,
 } from 'lucide-react';
 import {
   Meeting,
@@ -43,6 +51,11 @@ import {
   Attendee,
   TranscriptSegment,
 } from '../../../types/meeting';
+import {
+  MeetingRow,
+  MeetingAgenda,
+  DEFAULT_MEETING_CATEGORIES,
+} from '../../../types/meetingUniversal';
 import {
   createNewManualEntry,
   createNewManualActionItem,
@@ -66,6 +79,37 @@ interface ManualEntryTabProps {
 }
 
 type SubViewMode = 'speaker_entries' | 'freeform_memo' | 'action_items' | 'merged_timeline';
+type EntriesViewGrouping = 'by_agenda' | 'chronological';
+
+/**
+ * 구분 배지 색상 스타일 반환 헬퍼
+ */
+const getCategoryBadgeClass = (category?: string) => {
+  switch (category) {
+    case '개회':
+      return 'bg-blue-100 text-blue-800 border-blue-200';
+    case '보고사항':
+      return 'bg-sky-100 text-sky-800 border-sky-200';
+    case '안건':
+      return 'bg-amber-100 text-amber-900 border-amber-300 font-bold';
+    case '진행사항':
+      return 'bg-teal-100 text-teal-800 border-teal-200';
+    case '문제점':
+      return 'bg-rose-100 text-rose-800 border-rose-200 font-semibold';
+    case '논의':
+      return 'bg-purple-100 text-purple-800 border-purple-200';
+    case '결정사항':
+      return 'bg-emerald-100 text-emerald-900 border-emerald-300 font-bold';
+    case 'Action Item':
+      return 'bg-indigo-100 text-indigo-800 border-indigo-200 font-semibold';
+    case '기타의견':
+      return 'bg-slate-100 text-slate-800 border-slate-200';
+    case '폐회':
+      return 'bg-zinc-200 text-zinc-800 border-zinc-300';
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-200';
+  }
+};
 
 /**
  * 직접 작성 회의록 탭 컴포넌트
@@ -88,6 +132,8 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
   // 서브 뷰 모드
   const [activeSubMode, setActiveSubMode] = useState<SubViewMode>('speaker_entries');
+  // 발언 목록 그룹핑 모드 (안건별 모아보기 기본)
+  const [entriesGrouping, setEntriesGrouping] = useState<EntriesViewGrouping>('by_agenda');
 
   // 자동 저장 상태
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('saved');
@@ -95,9 +141,46 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
   );
 
-  // 화자별 발언 입력 폼 상태
-  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>('unassigned');
+  // 안건 목록 도출 (사전 입력된 meetingAgendas 우선, 없으면 agenda 텍스트 파싱)
+  const availableAgendas: MeetingAgenda[] = useMemo(() => {
+    if (meeting.meetingAgendas && meeting.meetingAgendas.length > 0) {
+      return meeting.meetingAgendas;
+    }
+    if (meeting.agenda && meeting.agenda.trim()) {
+      return meeting.agenda
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((line, idx) => ({
+          id: `agenda_${idx + 1}`,
+          title: line.replace(/^[\d\.\-\)\*]+\s*/, '') || line,
+          order: idx,
+        }));
+    }
+    return [];
+  }, [meeting.meetingAgendas, meeting.agenda]);
+
+  const attendees: Attendee[] = meeting.attendees || [];
+
+  // 1단계: 안건 선택 상태
+  // '__all__' | '__none__' | specific agendaId | '__custom__'
+  const [selectedAgendaId, setSelectedAgendaId] = useState<string>(
+    availableAgendas.length > 0 ? availableAgendas[0].id : '__none__'
+  );
+  const [selectedAgendaTitle, setSelectedAgendaTitle] = useState<string>(
+    availableAgendas.length > 0 ? availableAgendas[0].title : ''
+  );
+  const [customAgendaInput, setCustomAgendaInput] = useState<string>('');
+
+  // 2단계: 화자(참석자) 선택 상태
+  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>(
+    attendees.length > 0 ? attendees[0].id : 'unassigned'
+  );
   const [customSpeakerName, setCustomSpeakerName] = useState<string>('');
+
+  // 3단계: 발언 구분 및 발언 내용 상태
+  const [selectedCategory, setSelectedCategory] = useState<string>('논의');
+  const [customCategoryInput, setCustomCategoryInput] = useState<string>('');
   const [timestampInput, setTimestampInput] = useState<string>('');
   const [speechText, setSpeechText] = useState<string>('');
   const [isOfficialSpeech, setIsOfficialSpeech] = useState<boolean>(true);
@@ -117,6 +200,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
   // 발언 목록 검색 및 필터 상태
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [speakerFilter, setSpeakerFilter] = useState<string>('all');
+  const [agendaFilter, setAgendaFilter] = useState<string>('all');
   const [filterOnlyImportant, setFilterOnlyImportant] = useState<boolean>(false);
   const [filterOfficialOnly, setFilterOfficialOnly] = useState<boolean>(false);
 
@@ -135,7 +219,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     const backup = getManualEntryLocalBackup(meeting.id);
     if (backup) {
       const serverEntries = meeting.manualEntries || [];
-      // 백업이 더 최신이고 서버 데이터가 비어있는 경우 복원 유도 가능
       if (serverEntries.length === 0 && backup.manualEntries.length > 0) {
         logger.info('Restoring manual entries from local backup');
         onUpdateMeeting({
@@ -147,7 +230,24 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     }
   }, [meeting.id]);
 
-  // 외부 회의 변경 시 memoText 동기화 (사용자가 타이핑 중이 아닐 때)
+  // 안건 목록이 갱신되었을 때 선택된 안건 타이틀 동기화
+  useEffect(() => {
+    if (selectedAgendaId && selectedAgendaId !== '__none__' && selectedAgendaId !== '__custom__') {
+      const found = availableAgendas.find((ag) => ag.id === selectedAgendaId);
+      if (found) {
+        setSelectedAgendaTitle(found.title);
+      }
+    }
+  }, [selectedAgendaId, availableAgendas]);
+
+  // 참석자 목록이 갱신되었을 때 기본 화자 설정
+  useEffect(() => {
+    if (selectedSpeakerId === 'unassigned' && attendees.length > 0) {
+      setSelectedSpeakerId(attendees[0].id);
+    }
+  }, [attendees]);
+
+  // 외부 회의 변경 시 memoText 동기화
   useEffect(() => {
     if (meeting.freeformMemo !== undefined && meeting.freeformMemo !== memoText) {
       setMemoText(meeting.freeformMemo);
@@ -161,16 +261,13 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     logger.info('triggerAutoSave called');
     setSaveStatus('saving');
 
-    // 1. 상태 즉시 상위로 업데이트
     onUpdateMeeting(updatedMeeting);
 
-    // 2. 로컬 브라우저 스토리지 즉시 백업
     const finalEntries = updatedMeeting.manualEntries !== undefined ? updatedMeeting.manualEntries : (meeting.manualEntries || []);
     const finalMemo = updatedMeeting.freeformMemo !== undefined ? updatedMeeting.freeformMemo : (meeting.freeformMemo || '');
     const finalActionItems = updatedMeeting.manualActionItems !== undefined ? updatedMeeting.manualActionItems : (meeting.manualActionItems || []);
     saveManualEntryLocalBackup(meeting.id, finalEntries, finalMemo, finalActionItems);
 
-    // 3. 서버 Firestore 저장 디바운스
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
@@ -192,7 +289,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
   /**
    * [⏱ 현재시간] 버튼 클릭 핸들러
-   * 녹음 중일 때 현재 녹음 경과시간(MM:SS)을 자동 입력합니다.
    */
   const handleInsertCurrentTime = () => {
     logger.info('handleInsertCurrentTime called', { isRecording, currentRecordDurationSeconds });
@@ -200,7 +296,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       const formatted = formatDuration(currentRecordDurationSeconds);
       setTimestampInput(formatted);
     } else {
-      // 녹음 미진행 시 현재 시각 기준 (HH:MM:SS) 또는 00:00
       const now = new Date();
       const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
       setTimestampInput(timeStr);
@@ -216,13 +311,10 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     if (parts.some((p) => isNaN(p))) return undefined;
 
     if (parts.length === 3) {
-      // HH:MM:SS
       return parts[0] * 3600 + parts[1] * 60 + parts[2];
     } else if (parts.length === 2) {
-      // MM:SS
       return parts[0] * 60 + parts[1];
     } else if (parts.length === 1) {
-      // SS
       return parts[0];
     }
     return undefined;
@@ -238,11 +330,41 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     if (selectedSpeakerId === 'unassigned') {
       return '참석자 미지정';
     }
-    const attendee = meeting.attendees.find((a) => a.id === selectedSpeakerId);
+    const attendee = attendees.find((a) => a.id === selectedSpeakerId);
     if (attendee) {
       return attendee.name + (attendee.role ? ` (${attendee.role})` : '');
     }
     return '참석자';
+  };
+
+  /**
+   * 현재 선택된 안건 제목 계산
+   */
+  const resolveAgendaInfo = (): { agendaId?: string; agendaTitle?: string } => {
+    if (selectedAgendaId === '__none__') {
+      return { agendaId: undefined, agendaTitle: undefined };
+    }
+    if (selectedAgendaId === '__custom__') {
+      return {
+        agendaId: `agenda_custom_${Date.now()}`,
+        agendaTitle: customAgendaInput.trim() || '직접 입력 안건',
+      };
+    }
+    const found = availableAgendas.find((ag) => ag.id === selectedAgendaId);
+    return {
+      agendaId: selectedAgendaId,
+      agendaTitle: found ? found.title : selectedAgendaTitle || undefined,
+    };
+  };
+
+  /**
+   * 발언 구분 계산
+   */
+  const resolveCategory = (): string => {
+    if (selectedCategory === '__custom__') {
+      return customCategoryInput.trim() || '논의';
+    }
+    return selectedCategory;
   };
 
   /**
@@ -263,7 +385,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
    * 텍스트 서식 툴바 삽입
    */
   const handleInsertFormatting = (formatType: 'bold' | 'bullet' | 'number') => {
-    logger.info('handleInsertFormatting called', { formatType });
     if (!speechInputRef.current) return;
     const textarea = speechInputRef.current;
     const start = textarea.selectionStart;
@@ -296,6 +417,8 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     }
 
     const speakerName = resolveSpeakerName();
+    const { agendaId, agendaTitle } = resolveAgendaInfo();
+    const category = resolveCategory();
     const timestampSeconds = parseTimeToSeconds(timestampInput);
     const currentEntries = [...(meeting.manualEntries || [])];
 
@@ -307,6 +430,9 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
             ...item,
             speakerId: selectedSpeakerId,
             speakerName,
+            agendaId,
+            agendaTitle,
+            category,
             timestampSeconds,
             text: speechText.trim(),
             isOfficial: isOfficialSpeech,
@@ -324,6 +450,9 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       const newEntry = createNewManualEntry({
         speakerId: selectedSpeakerId,
         speakerName,
+        agendaId,
+        agendaTitle,
+        category,
         timestampSeconds,
         text: speechText.trim(),
         isOfficial: isOfficialSpeech,
@@ -335,14 +464,30 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       triggerAutoSave({ manualEntries: updated });
     }
 
-    // 입력 폼 리셋 (화자 선택은 반복 입력을 위해 유지, 내용과 타임스탬프만 리셋)
+    // 발언 내용 리셋 (안건과 화자는 다음 연속 입력을 위해 유지!)
     setSpeechText('');
     setTimestampInput('');
     setIsImportantSpeech(false);
+    if (selectedCategory === '__custom__') {
+      setCustomCategoryInput('');
+      setSelectedCategory('논의');
+    }
     if (selectedSpeakerId === 'other') {
       setCustomSpeakerName('');
     }
     if (speechInputRef.current) {
+      speechInputRef.current.focus();
+    }
+  };
+
+  /**
+   * 특정 안건에 바로 발언 추가하도록 폼 세팅
+   */
+  const handleSelectAgendaForInput = (ag: MeetingAgenda) => {
+    setSelectedAgendaId(ag.id);
+    setSelectedAgendaTitle(ag.title);
+    if (speechInputRef.current) {
+      speechInputRef.current.scrollIntoView({ behavior: 'smooth' });
       speechInputRef.current.focus();
     }
   };
@@ -354,6 +499,13 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     logger.info('handleStartEditEntry called', { entryId: entry.id });
     setEditingEntryId(entry.id);
     setSelectedSpeakerId(entry.speakerId || 'unassigned');
+    if (entry.agendaId) {
+      setSelectedAgendaId(entry.agendaId);
+      setSelectedAgendaTitle(entry.agendaTitle || '');
+    } else {
+      setSelectedAgendaId('__none__');
+    }
+    setSelectedCategory(entry.category || '논의');
     setSpeechText(entry.text);
     setIsOfficialSpeech(entry.isOfficial);
     setIsImportantSpeech(Boolean(entry.isImportant));
@@ -392,7 +544,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     if (!window.confirm(confirmMsg)) return;
 
     const updated = (meeting.manualEntries || []).filter((e) => e.id !== entryId);
-    // order 재배열
     const reordered = updated.map((item, idx) => ({ ...item, order: idx }));
     triggerAutoSave({ manualEntries: reordered });
 
@@ -402,20 +553,15 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
   };
 
   /**
-   * 발언 위로 이동
+   * 발언 순서 위/아래 이동
    */
   const handleMoveUp = (index: number) => {
-    logger.info('handleMoveUp called', { index });
     if (index <= 0) return;
     const updated = reorderManualEntries(meeting.manualEntries || [], index, index - 1);
     triggerAutoSave({ manualEntries: updated });
   };
 
-  /**
-   * 발언 아래로 이동
-   */
   const handleMoveDown = (index: number) => {
-    logger.info('handleMoveDown called', { index });
     const list = meeting.manualEntries || [];
     if (index >= list.length - 1) return;
     const updated = reorderManualEntries(list, index, index + 1);
@@ -426,7 +572,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
    * 중요(⭐) 토글
    */
   const handleToggleImportant = (entryId: string) => {
-    logger.info('handleToggleImportant called', { entryId });
     const updated = (meeting.manualEntries || []).map((e) => {
       if (e.id === entryId) {
         return { ...e, isImportant: !e.isImportant, updatedAt: new Date().toISOString() };
@@ -440,7 +585,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
    * 공식/개인 토글
    */
   const handleToggleOfficial = (entryId: string) => {
-    logger.info('handleToggleOfficial called', { entryId });
     const updated = (meeting.manualEntries || []).map((e) => {
       if (e.id === entryId) {
         return { ...e, isOfficial: !e.isOfficial, updatedAt: new Date().toISOString() };
@@ -451,16 +595,56 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
   };
 
   /**
-   * 타임스탬프 순 일괄 정렬
+   * 타임스탬프 기준 정렬
    */
   const handleSortByTimestamp = () => {
-    logger.info('handleSortByTimestamp called');
     const sorted = sortManualEntriesByTimestamp(meeting.manualEntries || []);
     triggerAutoSave({ manualEntries: sorted });
   };
 
   /**
-   * 자유 메모 변경 핸들러 (실시간 반영)
+   * 직접 작성 발언들을 공식 회의록 본문 표(MeetingRows)로 연동/내보내기
+   */
+  const handleSyncToMeetingRows = () => {
+    const currentEntries = meeting.manualEntries || [];
+    if (currentEntries.length === 0) {
+      alert('동기화할 직접 작성 발언이 없습니다.');
+      return;
+    }
+
+    const existingRows = meeting.meetingRows || [];
+    const confirmed = window.confirm(
+      `총 ${currentEntries.length}개의 직접 작성 발언을 [요약 및 회의내용] 본문 표(MeetingRows)로 연동하시겠습니까?\n\n- 안건, 화자, 발언 내용 및 구분이 표 행 데이터로 변환되어 저장됩니다.\n- [요약 및 회의내용] 및 [최종 확정 및 인쇄] 표에 바로 반영됩니다.`
+    );
+    if (!confirmed) return;
+
+    const newRows: MeetingRow[] = currentEntries.map((entry, idx) => ({
+      id: `row_manual_${entry.id}`,
+      order: existingRows.length + idx,
+      agendaId: entry.agendaId,
+      agendaTitle: entry.agendaTitle,
+      category: entry.category || '논의',
+      speakerId: entry.speakerId,
+      speakerName: entry.speakerName,
+      content: entry.text,
+      source: 'manual',
+      timestampSeconds: entry.timestampSeconds,
+      timeDisplay: typeof entry.timestampSeconds === 'number' ? formatDuration(entry.timestampSeconds) : undefined,
+      importance: entry.isImportant ? 'high' : 'medium',
+      isUserEdited: true,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+    }));
+
+    triggerAutoSave({
+      meetingRows: [...existingRows, ...newRows],
+    });
+
+    alert('회의록 본문 표로 성공적으로 연동되었습니다! [요약 및 회의내용] 탭에서 확인하실 수 있습니다.');
+  };
+
+  /**
+   * 메모 변경 및 템플릿 삽입
    */
   const handleMemoChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const text = e.target.value;
@@ -468,39 +652,36 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     triggerAutoSave({ freeformMemo: text });
   };
 
-  /**
-   * 자유 메모 빠른 서식 템플릿 적용
-   */
   const handleApplyMemoTemplate = () => {
-    logger.info('handleApplyMemoTemplate called');
-    const template = `[1. 회의 배경 및 경과보고]
+    if (memoText.trim() && !memoTemplateApplied) {
+      if (!window.confirm('기존 메모 내용 아래에 템플릿을 추가하시겠습니까?')) return;
+    }
+    const template = `[회의 안건별 핵심 논의 요약]
+1. 제1안건: 
+   - 주요 발언 요지: 
+   - 의결 및 결정사항: 
+
+2. 제2안건: 
+   - 주요 발언 요지: 
+   - 의결 및 결정사항: 
+
+[공통 결정사항]
 - 
 
-[2. 주요 안건 심의]
-- 안건 1: 
-- 안건 2: 
+[후속 조치 과제(Action Items)]
+- [담당: ] (기한: ) `;
 
-[3. 합의 및 결정사항]
-- 결정 1: 
-- 결정 2: 
-
-[4. 후속 조치 과제(Action Items)]
-- 과제: / 담당: / 기한: 
-
-[5. 미결 및 차기 회의 안건]
-- `;
-    const updated = memoText.trim() ? `${memoText}\n\n${template}` : template;
-    setMemoText(updated);
-    triggerAutoSave({ freeformMemo: updated });
+    const next = memoText.trim() ? `${memoText}\n\n${template}` : template;
+    setMemoText(next);
     setMemoTemplateApplied(true);
+    triggerAutoSave({ freeformMemo: next });
   };
 
   /**
-   * Action Item 직접 추가
+   * Action Item 추가 / 토글 / 삭제
    */
   const handleAddActionItem = (e: React.FormEvent) => {
     e.preventDefault();
-    logger.info('handleAddActionItem called', { task: actionTask, assignee: actionAssignee });
     if (!actionTask.trim()) {
       alert('할 일(업무 내용)을 입력해주세요.');
       return;
@@ -523,11 +704,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     setActionIsImportant(false);
   };
 
-  /**
-   * Action Item 상태 토글
-   */
   const handleToggleActionStatus = (itemId: string) => {
-    logger.info('handleToggleActionStatus called', { itemId });
     const currentList = meeting.manualActionItems || [];
     const updated = currentList.map((item) => {
       if (item.id === itemId) {
@@ -539,11 +716,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     triggerAutoSave({ manualActionItems: updated });
   };
 
-  /**
-   * Action Item 삭제
-   */
   const handleDeleteActionItem = (itemId: string) => {
-    logger.info('handleDeleteActionItem called', { itemId });
     if (!window.confirm('이 과제 항목을 삭제하시겠습니까?')) return;
     const currentList = meeting.manualActionItems || [];
     const updated = currentList.filter((item) => item.id !== itemId);
@@ -552,11 +725,8 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
   /**
    * [AI로 회의록 정리] 핸들러
-   * 사용자가 직접 작성한 발언/메모/Action Item을 종합하여 구조화된 회의록 요약을 자동 생성합니다.
    */
   const handleAiSummarizeManualNotes = async () => {
-    logger.info('handleAiSummarizeManualNotes called', { meetingId: meeting.id });
-
     const hasEntries = (meeting.manualEntries || []).length > 0;
     const hasMemo = Boolean(memoText && memoText.trim());
     const hasActionItems = (meeting.manualActionItems || []).length > 0;
@@ -588,9 +758,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
         }
       );
 
-      logger.info('Comprehensive meeting summary generated successfully');
-
-      // 회의 요약 상태 업데이트
       triggerAutoSave({
         summary: summaryResult,
         userEditedSummary: summaryResult,
@@ -608,32 +775,74 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
   // 필터링된 발언 목록 계산
   const filteredEntries = useMemo(() => {
     return (meeting.manualEntries || []).filter((item) => {
-      // 1. 검색어 필터
       if (searchTerm.trim()) {
         const term = searchTerm.toLowerCase();
         const matchText = item.text.toLowerCase().includes(term);
         const matchSpeaker = item.speakerName.toLowerCase().includes(term);
-        if (!matchText && !matchSpeaker) return false;
+        const matchAgenda = (item.agendaTitle || '').toLowerCase().includes(term);
+        if (!matchText && !matchSpeaker && !matchAgenda) return false;
       }
-      // 2. 화자 필터
       if (speakerFilter !== 'all') {
         if (item.speakerId !== speakerFilter && item.speakerName !== speakerFilter) {
           return false;
         }
       }
-      // 3. 중요도 필터
+      if (agendaFilter !== 'all') {
+        if (agendaFilter === '__none__' && item.agendaId) return false;
+        if (agendaFilter !== '__none__' && item.agendaId !== agendaFilter && item.agendaTitle !== agendaFilter) {
+          return false;
+        }
+      }
       if (filterOnlyImportant && !item.isImportant) {
         return false;
       }
-      // 4. 공식 회의록 필터
       if (filterOfficialOnly && !item.isOfficial) {
         return false;
       }
       return true;
     });
-  }, [meeting.manualEntries, searchTerm, speakerFilter, filterOnlyImportant, filterOfficialOnly]);
+  }, [meeting.manualEntries, searchTerm, speakerFilter, agendaFilter, filterOnlyImportant, filterOfficialOnly]);
 
-  // 통합 타임라인 목록 계산 (AI 전사 + 직접 발언 병합)
+  // 안건별 그룹화된 발언 계산
+  const entriesByAgendaGroup = useMemo(() => {
+    const groups: Array<{
+      agendaId: string;
+      agendaTitle: string;
+      isUnassigned: boolean;
+      entries: ManualEntry[];
+    }> = [];
+
+    // 1. 등록된 각 안건 그룹
+    availableAgendas.forEach((ag) => {
+      const matched = filteredEntries.filter(
+        (e) => e.agendaId === ag.id || (e.agendaTitle && e.agendaTitle.trim() === ag.title.trim())
+      );
+      groups.push({
+        agendaId: ag.id,
+        agendaTitle: ag.title,
+        isUnassigned: false,
+        entries: matched,
+      });
+    });
+
+    // 2. 안건 미지정 또는 공통 발언 그룹
+    const unassignedEntries = filteredEntries.filter(
+      (e) => !e.agendaId && (!e.agendaTitle || !availableAgendas.some((ag) => ag.title.trim() === e.agendaTitle?.trim()))
+    );
+
+    if (unassignedEntries.length > 0 || availableAgendas.length === 0) {
+      groups.unshift({
+        agendaId: '__none__',
+        agendaTitle: '공통 및 일반 발언 (개회, 폐회, 공지 등)',
+        isUnassigned: true,
+        entries: unassignedEntries,
+      });
+    }
+
+    return groups;
+  }, [availableAgendas, filteredEntries]);
+
+  // 통합 타임라인 목록
   const mergedTimelineList = useMemo(() => {
     interface MergedItem {
       id: string;
@@ -642,13 +851,13 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       timeLabel: string;
       speakerName: string;
       text: string;
+      agendaTitle?: string;
       isImportant?: boolean;
       isOfficial?: boolean;
     }
 
     const list: MergedItem[] = [];
 
-    // AI 전사 항목
     (meeting.transcripts || []).forEach((t) => {
       list.push({
         id: `ai_${t.id}`,
@@ -661,7 +870,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       });
     });
 
-    // 직접 작성 항목
     (meeting.manualEntries || []).forEach((m) => {
       const timeSec = typeof m.timestampSeconds === 'number' ? m.timestampSeconds : 999999;
       list.push({
@@ -671,6 +879,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
         timeLabel: typeof m.timestampSeconds === 'number' ? `[${formatDuration(m.timestampSeconds)}]` : '[시간 미지정]',
         speakerName: m.speakerName,
         text: m.text,
+        agendaTitle: m.agendaTitle,
         isImportant: m.isImportant,
         isOfficial: m.isOfficial,
       });
@@ -692,12 +901,12 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
               </span>
               <h2 className="text-lg font-bold text-slate-900">회의내용 직접 입력 (직접 작성)</h2>
               <span className="text-xs bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-medium">
-                녹음 독립 모드 지원
+                사전 입력 안건 & 화자 연동
               </span>
             </div>
             <p className="text-xs text-slate-500">
-              회의 중 사람이 직접 키보드로 입력하거나, AI 음성 전사 결과와 함께 사용할 수 있습니다.
-              녹음이 없어도 직접 작성한 내용만으로 요약, 전자서명, 인쇄 등 모든 회의록 절차를 완결할 수 있습니다.
+              기본 정보에서 사전 등록한 <strong>안건</strong>과 <strong>참석자(화자)</strong>를 선택한 후,
+              화자의 발언을 즉시 키보드로 기록할 수 있습니다.
             </p>
           </div>
 
@@ -720,7 +929,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
             ) : (
               <div className="flex items-center gap-1.5 bg-slate-100 text-slate-600 px-3 py-1.5 rounded-lg text-xs font-medium">
                 <Mic className="w-3.5 h-3.5 text-slate-400" />
-                <span>녹음 미진행 (녹음 없이 단독 작성 가능)</span>
+                <span>녹음 미진행 (단독 작성 모드)</span>
               </div>
             )}
 
@@ -810,16 +1019,30 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
             </button>
           </div>
 
-          {/* AI로 회의록 정리(요약 생성) 버튼 */}
-          <button
-            type="button"
-            onClick={handleAiSummarizeManualNotes}
-            disabled={isAiSummarizing || isReadOnly}
-            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
-          >
-            <Sparkles className={`w-3.5 h-3.5 ${isAiSummarizing ? 'animate-spin' : ''}`} />
-            <span>{isAiSummarizing ? 'AI 회의록 정리 중...' : 'AI로 회의록 정리'}</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {/* 본문 표로 연동 버튼 */}
+            <button
+              type="button"
+              onClick={handleSyncToMeetingRows}
+              disabled={isReadOnly || (meeting.manualEntries || []).length === 0}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-semibold shadow-xs transition-colors disabled:opacity-40"
+              title="직접 작성한 발언들을 회의록 본문 표(MeetingRows)로 연동합니다."
+            >
+              <FileText className="w-3.5 h-3.5 text-blue-300" />
+              <span>본문 표(MeetingRows)로 연동</span>
+            </button>
+
+            {/* AI로 회의록 정리(요약 생성) 버튼 */}
+            <button
+              type="button"
+              onClick={handleAiSummarizeManualNotes}
+              disabled={isAiSummarizing || isReadOnly}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-all disabled:opacity-50"
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${isAiSummarizing ? 'animate-spin' : ''}`} />
+              <span>{isAiSummarizing ? 'AI 회의록 정리 중...' : 'AI로 회의록 정리'}</span>
+            </button>
+          </div>
         </div>
 
         {aiSummaryError && (
@@ -830,21 +1053,31 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
         )}
       </div>
 
-      {/* 2-A. 화자별 발언 입력 모드 */}
+      {/* 2-A. 화자별 발언 입력 모드 (안건 선택 ➔ 안건별 화자 선택 ➔ 화자의 발언 입력 구조) */}
       {activeSubMode === 'speaker_entries' && (
         <div className="space-y-6">
           {/* 발언 입력 폼 카드 */}
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <Edit2 className="w-4 h-4 text-blue-600" />
-                <span>{editingEntryId ? '발언 내용 수정' : '새 발언 추가'}</span>
-              </h3>
+          <div className="bg-white rounded-xl border border-blue-200/80 p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center space-x-2">
+                <span className="p-1 bg-blue-100 text-blue-700 rounded-md">
+                  <Edit2 className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {editingEntryId ? '발언 내용 수정' : '안건별 화자 발언 입력'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    사전 등록된 안건과 화자를 선택한 후 발언 내용을 신속하게 입력할 수 있습니다.
+                  </p>
+                </div>
+              </div>
+
               {editingEntryId && (
                 <button
                   type="button"
                   onClick={handleCancelEdit}
-                  className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1"
+                  className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1 px-2.5 py-1 bg-slate-100 rounded-lg"
                 >
                   <X className="w-3.5 h-3.5" /> 수정 취소
                 </button>
@@ -852,208 +1085,438 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
             </div>
 
             <form onSubmit={handleSaveSpeechEntry} className="space-y-4">
-              {/* 1행: 화자 선택 + 발언 시간 입력 + [⏱ 현재시간] */}
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                {/* 화자 선택 드롭다운 */}
-                <div className="sm:col-span-6">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    발언자 (화자) 선택
+              {/* [1단계] 안건(Agenda) 선택 섹션 */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
+                      1
+                    </span>
+                    <span>안건 (Agenda) 선택</span>
+                    <span className="text-[11px] text-slate-500 font-normal">
+                      (현재 발언이 속한 안건을 선택하세요)
+                    </span>
                   </label>
-                  <div className="flex gap-2">
-                    <select
-                      value={selectedSpeakerId}
-                      onChange={(e) => setSelectedSpeakerId(e.target.value)}
-                      disabled={isReadOnly}
-                      className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <option value="unassigned">참석자 미지정</option>
-                      {meeting.attendees.map((att) => (
-                        <option key={att.id} value={att.id}>
-                          {att.name} ({att.role || att.position || '참석자'})
-                        </option>
-                      ))}
-                      <option value="other">직접 입력 (기타)...</option>
-                    </select>
 
-                    {selectedSpeakerId === 'other' && (
-                      <input
-                        type="text"
-                        placeholder="화자 성명/직함"
-                        value={customSpeakerName}
-                        onChange={(e) => setCustomSpeakerName(e.target.value)}
-                        className="w-1/2 bg-white border border-slate-200 rounded-lg px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                    )}
-                  </div>
+                  {/* 기본 정보 탭 바로가기 안내 */}
+                  {availableAgendas.length === 0 && onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('basic')}
+                      className="text-[11px] text-blue-600 hover:underline flex items-center gap-0.5"
+                    >
+                      <span>기본 정보 탭에서 안건 사전 등록하기</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
 
-                {/* 발언 시간 (타임스탬프) */}
-                <div className="sm:col-span-6">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    발언 시간 (선택사항)
+                {/* 안건 빠른 선택 칩 버튼들 */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedAgendaId('__none__');
+                      setSelectedAgendaTitle('');
+                    }}
+                    className={`text-xs px-3 py-1.5 rounded-lg border font-semibold transition-all flex items-center gap-1 ${
+                      selectedAgendaId === '__none__'
+                        ? 'bg-slate-800 text-white border-slate-800 shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span>공통 / 안건 미지정 (개회·폐회)</span>
+                  </button>
+
+                  {availableAgendas.map((ag, idx) => {
+                    const isSelected = selectedAgendaId === ag.id;
+                    const count = (meeting.manualEntries || []).filter(
+                      (e) => e.agendaId === ag.id || e.agendaTitle === ag.title
+                    ).length;
+
+                    return (
+                      <button
+                        key={ag.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedAgendaId(ag.id);
+                          setSelectedAgendaTitle(ag.title);
+                        }}
+                        className={`text-xs px-3 py-1.5 rounded-lg border font-semibold transition-all flex items-center gap-1.5 ${
+                          isSelected
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-blue-50/50'
+                        }`}
+                      >
+                        <span className={`w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-bold ${
+                          isSelected ? 'bg-white text-blue-700' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {idx + 1}
+                        </span>
+                        <span className="truncate max-w-[200px]">{ag.title}</span>
+                        {count > 0 && (
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                            isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAgendaId('__custom__')}
+                    className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-all ${
+                      selectedAgendaId === '__custom__'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-dashed border-slate-300 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    + 안건 직접 입력...
+                  </button>
+                </div>
+
+                {selectedAgendaId === '__custom__' && (
+                  <div className="pt-1">
+                    <input
+                      type="text"
+                      value={customAgendaInput}
+                      onChange={(e) => setCustomAgendaInput(e.target.value)}
+                      placeholder="안건 제목을 직접 입력하세요 (예: 기타 임시안건 심의)"
+                      className="w-full text-xs p-2 bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* [2단계] 안건별 화자(참석자) 선택 섹션 */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
+                      2
+                    </span>
+                    <span>발언자 (화자) 선택</span>
+                    <span className="text-[11px] text-slate-500 font-normal">
+                      (클릭 한 번으로 발언 화자를 지정할 수 있습니다)
+                    </span>
                   </label>
-                  <div className="flex gap-2">
-                    <div className="relative flex-1">
+
+                  {attendees.length === 0 && onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('basic')}
+                      className="text-[11px] text-blue-600 hover:underline flex items-center gap-0.5"
+                    >
+                      <span>기본 정보 탭에서 참석자 사전 등록하기</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                {/* 참석자 빠른 선택 칩 버튼들 */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {attendees.map((att) => {
+                    const isSelected = selectedSpeakerId === att.id;
+                    return (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() => setSelectedSpeakerId(att.id)}
+                        className={`text-xs px-3 py-1.5 rounded-lg border font-semibold transition-all flex items-center gap-1.5 ${
+                          isSelected
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-blue-50/50'
+                        }`}
+                      >
+                        <User className="w-3.5 h-3.5" />
+                        <span>{att.name}</span>
+                        {att.role && (
+                          <span className={`text-[10px] px-1.5 py-0.2 rounded ${
+                            isSelected ? 'bg-blue-700 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {att.role}
+                          </span>
+                        )}
+                        {isSelected && <Check className="w-3 h-3 text-emerald-300 ml-0.5" />}
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSpeakerId('unassigned')}
+                    className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-all ${
+                      selectedSpeakerId === 'unassigned'
+                        ? 'bg-slate-700 text-white border-slate-700'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    참석자 미지정
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSpeakerId('other')}
+                    className={`text-xs px-2.5 py-1.5 rounded-lg border font-medium transition-all ${
+                      selectedSpeakerId === 'other'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-dashed border-slate-300 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    + 직접 입력(기타)
+                  </button>
+                </div>
+
+                {selectedSpeakerId === 'other' && (
+                  <div className="pt-1">
+                    <input
+                      type="text"
+                      placeholder="발언자 성명 및 직함 직접 입력 (예: 외부전문가 홍박사)"
+                      value={customSpeakerName}
+                      onChange={(e) => setCustomSpeakerName(e.target.value)}
+                      className="w-full sm:w-80 text-xs p-2 bg-white border border-blue-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* [3단계] 발언 구분 & 발언 내용 입력 섹션 */}
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center">
+                      3
+                    </span>
+                    <span>화자의 발언 내용 및 구분 입력</span>
+                  </label>
+
+                  {/* 타임스탬프 입력 바 */}
+                  <div className="flex items-center gap-1.5 self-start sm:self-auto">
+                    <div className="relative">
                       <input
                         type="text"
-                        placeholder="예: 00:05:20 또는 05:20"
+                        placeholder="시간 (예: 05:20)"
                         value={timestampInput}
                         onChange={(e) => setTimestampInput(e.target.value)}
                         disabled={isReadOnly}
-                        className="w-full bg-slate-50 border border-slate-200 rounded-lg pl-8 pr-3 py-2 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        className="w-28 bg-slate-50 border border-slate-200 rounded-lg pl-7 pr-2 py-1 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
                       />
-                      <Clock className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                      <Clock className="w-3 h-3 text-slate-400 absolute left-2 top-2" />
                     </div>
 
                     <button
                       type="button"
                       onClick={handleInsertCurrentTime}
                       disabled={isReadOnly}
-                      className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap"
-                      title="녹음 중이면 녹음 경과시간 자동 입력"
+                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors"
+                      title="현재 시각 또는 녹음 경과시간 자동 입력"
                     >
-                      <Clock className="w-3.5 h-3.5" />
                       <span>⏱ 현재시간</span>
                     </button>
                   </div>
                 </div>
-              </div>
 
-              {/* 빠른 템플릿 문구 삽입 및 서식 툴바 */}
-              <div className="flex flex-wrap items-center justify-between bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-lg gap-2 text-xs">
-                {/* 템플릿 태그 버튼들 */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-slate-400 text-[11px] mr-1">템플릿:</span>
-                  {[
-                    '[결정사항]',
-                    '[조치사항]',
-                    '[담당자]',
-                    '[기한]',
-                    '[추후 검토]',
-                    '[합의]',
-                    '[이견/반대]',
-                  ].map((tag) => (
+                {/* 구분(Category) 빠른 선택 칩 버튼들 */}
+                <div className="flex flex-wrap items-center gap-1.5 p-2 bg-slate-50 border border-slate-200 rounded-lg">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-1 flex items-center gap-1">
+                    <Tag className="w-3 h-3 text-blue-600" />
+                    구분:
+                  </span>
+                  {DEFAULT_MEETING_CATEGORIES.map((cat) => (
                     <button
-                      key={tag}
+                      key={cat}
                       type="button"
-                      onClick={() => handleInsertTemplate(tag)}
-                      disabled={isReadOnly}
-                      className="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded text-[11px] font-medium transition-colors"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`text-xs px-2.5 py-1 rounded-md border transition-all ${
+                        selectedCategory === cat
+                          ? `${getCategoryBadgeClass(cat)} font-bold shadow-xs scale-102`
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
                     >
-                      {tag}
+                      {cat}
                     </button>
                   ))}
-                </div>
-
-                {/* 서식 도구 */}
-                <div className="flex items-center gap-1 text-slate-600">
                   <button
                     type="button"
-                    onClick={() => handleInsertFormatting('bold')}
-                    title="굵게 (**텍스트**)"
-                    className="p-1 hover:bg-slate-200 rounded"
+                    onClick={() => setSelectedCategory('__custom__')}
+                    className={`text-xs px-2 py-1 rounded-md border font-medium ${
+                      selectedCategory === '__custom__'
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white border-dashed border-slate-300 text-slate-600 hover:bg-slate-100'
+                    }`}
                   >
-                    <Bold className="w-3.5 h-3.5" />
+                    + 직접 입력
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleInsertFormatting('bullet')}
-                    title="글머리표 (- )"
-                    className="p-1 hover:bg-slate-200 rounded"
-                  >
-                    <List className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleInsertFormatting('number')}
-                    title="번호목록 (1. )"
-                    className="p-1 hover:bg-slate-200 rounded"
-                  >
-                    <ListOrdered className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
 
-              {/* 발언 본문 텍스트에어리어 */}
-              <div>
-                <textarea
-                  ref={speechInputRef}
-                  rows={4}
-                  placeholder="발언 내용을 입력하세요. (Ctrl + Enter로 빠르게 추가 가능)"
-                  value={speechText}
-                  onChange={(e) => setSpeechText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      handleSaveSpeechEntry();
-                    }
-                  }}
-                  disabled={isReadOnly}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed"
-                />
-              </div>
-
-              {/* 옵션 체크박스 및 저장 버튼 */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex items-center gap-4 text-xs">
-                  <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 select-none">
+                  {selectedCategory === '__custom__' && (
                     <input
-                      type="checkbox"
-                      checked={isOfficialSpeech}
-                      onChange={(e) => setIsOfficialSpeech(e.target.checked)}
-                      disabled={isReadOnly}
-                      className="rounded text-blue-600 focus:ring-blue-500"
+                      type="text"
+                      placeholder="구분 직접 입력"
+                      value={customCategoryInput}
+                      onChange={(e) => setCustomCategoryInput(e.target.value)}
+                      className="text-xs p-1 bg-white border border-blue-300 rounded w-28"
                     />
-                    <span className="font-semibold">공식 회의록 포함</span>
-                    <span className="text-slate-400 text-[11px]">(해제 시 개인 메모로 인쇄 제외)</span>
-                  </label>
-
-                  <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 select-none">
-                    <input
-                      type="checkbox"
-                      checked={isImportantSpeech}
-                      onChange={(e) => setIsImportantSpeech(e.target.checked)}
-                      disabled={isReadOnly}
-                      className="rounded text-amber-500 focus:ring-amber-400"
-                    />
-                    <span className="font-semibold text-amber-700 flex items-center gap-1">
-                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
-                      <span>중요 발언</span>
-                    </span>
-                  </label>
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={isReadOnly || !speechText.trim()}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50"
-                  >
-                    {editingEntryId ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>수정 완료</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>발언 추가 (Ctrl+Enter)</span>
-                      </>
-                    )}
-                  </button>
+                {/* 빠른 템플릿 문구 삽입 및 서식 툴바 */}
+                <div className="flex flex-wrap items-center justify-between bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-lg gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-slate-400 text-[11px] mr-1">빠른 태그:</span>
+                    {['[결정사항]', '[조치사항]', '[담당자]', '[기한]', '[추후 검토]', '[합의]', '[이견]'].map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => handleInsertTemplate(tag)}
+                        disabled={isReadOnly}
+                        className="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 rounded text-[11px] font-medium transition-colors"
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1 text-slate-600">
+                    <button
+                      type="button"
+                      onClick={() => handleInsertFormatting('bold')}
+                      title="굵게 (**텍스트**)"
+                      className="p-1 hover:bg-slate-200 rounded"
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertFormatting('bullet')}
+                      title="글머리표 (- )"
+                      className="p-1 hover:bg-slate-200 rounded"
+                    >
+                      <List className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertFormatting('number')}
+                      title="번호목록 (1. )"
+                      className="p-1 hover:bg-slate-200 rounded"
+                    >
+                      <ListOrdered className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 발언 본문 텍스트에어리어 */}
+                <div>
+                  <textarea
+                    ref={speechInputRef}
+                    rows={4}
+                    placeholder={`[${resolveSpeakerName()}] 님의 발언 내용을 입력하세요... (Ctrl + Enter로 빠른 등록)`}
+                    value={speechText}
+                    onChange={(e) => setSpeechText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        handleSaveSpeechEntry();
+                      }
+                    }}
+                    disabled={isReadOnly}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed font-sans"
+                  />
+                </div>
+
+                {/* 옵션 체크박스 및 저장 버튼 */}
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex items-center gap-4 text-xs">
+                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 select-none">
+                      <input
+                        type="checkbox"
+                        checked={isOfficialSpeech}
+                        onChange={(e) => setIsOfficialSpeech(e.target.checked)}
+                        disabled={isReadOnly}
+                        className="rounded text-blue-600 focus:ring-blue-500"
+                      />
+                      <span className="font-semibold">공식 회의록 포함</span>
+                      <span className="text-slate-400 text-[11px]">(해제 시 개인 메모로 인쇄 제외)</span>
+                    </label>
+
+                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 select-none">
+                      <input
+                        type="checkbox"
+                        checked={isImportantSpeech}
+                        onChange={(e) => setIsImportantSpeech(e.target.checked)}
+                        disabled={isReadOnly}
+                        className="rounded text-amber-500 focus:ring-amber-400"
+                      />
+                      <span className="font-semibold text-amber-700 flex items-center gap-1">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                        <span>중요 발언</span>
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={isReadOnly || !speechText.trim()}
+                      className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-50"
+                    >
+                      {editingEntryId ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>수정 완료</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>발언 등록 (Ctrl+Enter)</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
             </form>
           </div>
 
-          {/* 발언 목록 카드 */}
-          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            {/* 필터 및 검색 바 */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-4 pb-4 border-b border-slate-100">
-              <div className="flex items-center gap-2">
+          {/* 발언 목록 카드 (안건별 모아보기 & 시간순 전체보기 지원) */}
+          <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+            {/* 상단 뷰 컨트롤 및 필터/검색 바 */}
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-bold text-slate-900">
                   직접 작성 발언 목록 ({filteredEntries.length}건)
                 </h3>
+
+                {/* 안건별 모아보기 vs 시간순 보기 토글 */}
+                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setEntriesGrouping('by_agenda')}
+                    className={`px-2.5 py-1 rounded font-semibold transition-colors flex items-center gap-1 ${
+                      entriesGrouping === 'by_agenda'
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>안건별 모아보기</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEntriesGrouping('chronological')}
+                    className={`px-2.5 py-1 rounded font-semibold transition-colors flex items-center gap-1 ${
+                      entriesGrouping === 'chronological'
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>시간순 전체보기</span>
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={handleSortByTimestamp}
@@ -1071,13 +1534,27 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                 <div className="relative">
                   <input
                     type="text"
-                    placeholder="발언 또는 화자 검색..."
+                    placeholder="발언/화자/안건 검색..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    className="bg-slate-50 border border-slate-200 rounded-lg pl-7 pr-2.5 py-1 text-xs text-slate-700 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 w-40 sm:w-48"
+                    className="bg-slate-50 border border-slate-200 rounded-lg pl-7 pr-2.5 py-1 text-xs text-slate-700 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 w-44"
                   />
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-2" />
                 </div>
+
+                {/* 화자 필터 */}
+                <select
+                  value={speakerFilter}
+                  onChange={(e) => setSpeakerFilter(e.target.value)}
+                  className="text-xs p-1 bg-white border border-slate-200 rounded-lg text-slate-700"
+                >
+                  <option value="all">전체 화자</option>
+                  {attendees.map((att) => (
+                    <option key={att.id} value={att.id}>
+                      {att.name}
+                    </option>
+                  ))}
+                </select>
 
                 <button
                   type="button"
@@ -1106,16 +1583,166 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
               </div>
             </div>
 
-            {/* 발언 리스트 */}
+            {/* 발언 목록 본문 */}
             {filteredEntries.length === 0 ? (
               <div className="text-center py-12 text-slate-400 text-xs">
                 <Keyboard className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                 <p>기록된 직접 작성 발언이 없습니다.</p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  상단 입력창에서 회의 중 논의된 발언을 직접 키보드로 입력해보세요.
+                  상단 입력창에서 안건과 화자를 선택한 후 발언 내용을 입력해보세요.
                 </p>
               </div>
+            ) : entriesGrouping === 'by_agenda' ? (
+              /* A. 안건별 그룹 모아보기 */
+              <div className="space-y-5">
+                {entriesByAgendaGroup.map((group, groupIdx) => (
+                  <div
+                    key={group.agendaId || groupIdx}
+                    className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/30 shadow-xs"
+                  >
+                    {/* 안건 헤더 */}
+                    <div className="px-4 py-3 bg-slate-100/90 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ListTodo className="w-4 h-4 text-blue-600 shrink-0" />
+                        <h4 className="text-xs font-bold text-slate-900">
+                          {group.agendaTitle}
+                        </h4>
+                        <span className="text-[11px] px-2 py-0.2 rounded-full bg-blue-100 text-blue-800 font-bold">
+                          {group.entries.length}건
+                        </span>
+                      </div>
+
+                      {/* 이 안건에 바로 발언 추가 버튼 */}
+                      {!isReadOnly && !group.isUnassigned && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const found = availableAgendas.find((ag) => ag.id === group.agendaId);
+                            if (found) handleSelectAgendaForInput(found);
+                          }}
+                          className="text-[11px] px-2.5 py-1 bg-white hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-lg text-blue-700 font-semibold flex items-center gap-1 transition-colors self-start sm:self-auto"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>이 안건에 발언 추가</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 안건 내 발언 리스트 */}
+                    <div className="p-3 space-y-2.5">
+                      {group.entries.length === 0 ? (
+                        <p className="text-xs text-slate-400 italic p-3 text-center">
+                          이 안건에 등록된 발언이 아직 없습니다.
+                        </p>
+                      ) : (
+                        group.entries.map((entry, idx) => (
+                          <div
+                            key={entry.id}
+                            className={`border rounded-lg p-3.5 transition-all bg-white ${
+                              editingEntryId === entry.id
+                                ? 'border-blue-400 bg-blue-50/40 ring-2 ring-blue-100'
+                                : entry.isImportant
+                                ? 'border-amber-200 bg-amber-50/20 hover:border-amber-300'
+                                : !entry.isOfficial
+                                ? 'border-dashed border-slate-300 bg-slate-50/40'
+                                : 'border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            {/* 헤더: 화자 + 구분 + 타임스탬프 + 관리 버튼 */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-mono font-bold text-slate-400">
+                                  #{idx + 1}
+                                </span>
+
+                                {/* 화자 배지 */}
+                                <span className="px-2.5 py-0.5 bg-blue-50 border border-blue-100 text-blue-800 rounded-full text-xs font-bold flex items-center gap-1">
+                                  <User className="w-3 h-3" />
+                                  <span>{entry.speakerName}</span>
+                                </span>
+
+                                {/* 구분 배지 */}
+                                {entry.category && (
+                                  <span className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${getCategoryBadgeClass(entry.category)}`}>
+                                    {entry.category}
+                                  </span>
+                                )}
+
+                                {/* 타임스탬프 */}
+                                {typeof entry.timestampSeconds === 'number' && (
+                                  <span className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded text-[11px] font-mono flex items-center gap-1">
+                                    <Clock className="w-3 h-3 text-slate-400" />
+                                    <span>{formatDuration(entry.timestampSeconds)}</span>
+                                  </span>
+                                )}
+
+                                {/* 중요 배지 */}
+                                {entry.isImportant && (
+                                  <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full text-[10px] font-bold flex items-center gap-0.5">
+                                    <Star className="w-3 h-3 fill-amber-500 text-amber-600" />
+                                    <span>중요</span>
+                                  </span>
+                                )}
+
+                                {!entry.isOfficial && (
+                                  <span className="px-2 py-0.5 bg-slate-200 text-slate-600 rounded text-[10px] font-medium">
+                                    개인 메모 (인쇄 제외)
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* 관리 액션 버튼들 */}
+                              {!isReadOnly && (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleImportant(entry.id)}
+                                    title="중요 표시 토글"
+                                    className="p-1 text-slate-400 hover:text-amber-500 rounded"
+                                  >
+                                    <Star className={`w-3.5 h-3.5 ${entry.isImportant ? 'fill-amber-400 text-amber-500' : ''}`} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleOfficial(entry.id)}
+                                    title={entry.isOfficial ? '개인 메모로 전환' : '공식 회의록으로 전환'}
+                                    className="px-1.5 py-0.5 text-[10px] bg-slate-100 hover:bg-slate-200 text-slate-700 rounded font-medium"
+                                  >
+                                    {entry.isOfficial ? '공식' : '개인'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditEntry(entry)}
+                                    title="발언 수정"
+                                    className="p-1 text-slate-500 hover:text-blue-600 rounded"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteEntry(entry.id)}
+                                    title="발언 삭제"
+                                    className="p-1 text-slate-400 hover:text-red-600 rounded"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* 발언 본문 */}
+                            <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap pl-6 font-sans">
+                              {entry.text}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             ) : (
+              /* B. 시간순 전체보기 */
               <div className="space-y-3">
                 {filteredEntries.map((entry, index) => (
                   <div
@@ -1132,11 +1759,31 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                   >
                     {/* 카드 헤더 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2">
-                        {/* 순번 */}
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-mono font-bold text-slate-400">
                           #{index + 1}
                         </span>
+
+                        {/* 안건 태그 */}
+                        {entry.agendaTitle && (
+                          <span className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded text-[11px] font-semibold flex items-center gap-1 border border-slate-200">
+                            <ListTodo className="w-3 h-3 text-blue-600" />
+                            <span>{entry.agendaTitle}</span>
+                          </span>
+                        )}
+
+                        {/* 화자 배지 */}
+                        <span className="px-2.5 py-0.5 bg-blue-50 border border-blue-100 text-blue-800 rounded-full text-xs font-bold flex items-center gap-1">
+                          <User className="w-3 h-3" />
+                          <span>{entry.speakerName}</span>
+                        </span>
+
+                        {/* 구분 배지 */}
+                        {entry.category && (
+                          <span className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${getCategoryBadgeClass(entry.category)}`}>
+                            {entry.category}
+                          </span>
+                        )}
 
                         {/* 타임스탬프 */}
                         {typeof entry.timestampSeconds === 'number' && (
@@ -1146,12 +1793,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                           </span>
                         )}
 
-                        {/* 화자 배지 */}
-                        <span className="px-2.5 py-0.5 bg-blue-50 border border-blue-100 text-blue-800 rounded-full text-xs font-semibold">
-                          {entry.speakerName}
-                        </span>
-
-                        {/* 중요 배지 */}
                         {entry.isImportant && (
                           <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full text-[10px] font-bold flex items-center gap-0.5">
                             <Star className="w-3 h-3 fill-amber-500 text-amber-600" />
@@ -1159,7 +1800,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                           </span>
                         )}
 
-                        {/* 공식/개인 구분 배지 */}
                         {!entry.isOfficial && (
                           <span className="px-2 py-0.5 bg-slate-200 text-slate-600 rounded text-[10px] font-medium">
                             개인 메모 (인쇄 제외)
@@ -1170,7 +1810,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                       {/* 액션 버튼 그룹 */}
                       {!isReadOnly && (
                         <div className="flex items-center gap-1">
-                          {/* 순서 변경 버튼 */}
                           <button
                             type="button"
                             onClick={() => handleMoveUp(index)}
@@ -1189,8 +1828,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                           >
                             <ArrowDown className="w-3.5 h-3.5" />
                           </button>
-
-                          {/* 중요 토글 */}
                           <button
                             type="button"
                             onClick={() => handleToggleImportant(entry.id)}
@@ -1199,8 +1836,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                           >
                             <Star className={`w-3.5 h-3.5 ${entry.isImportant ? 'fill-amber-400 text-amber-500' : ''}`} />
                           </button>
-
-                          {/* 공식/개인 토글 */}
                           <button
                             type="button"
                             onClick={() => handleToggleOfficial(entry.id)}
@@ -1209,8 +1844,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                           >
                             {entry.isOfficial ? '공식' : '개인'}
                           </button>
-
-                          {/* 수정 버튼 */}
                           <button
                             type="button"
                             onClick={() => handleStartEditEntry(entry)}
@@ -1219,8 +1852,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
-
-                          {/* 삭제 버튼 */}
                           <button
                             type="button"
                             onClick={() => handleDeleteEntry(entry.id)}
@@ -1234,7 +1865,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                     </div>
 
                     {/* 발언 본문 */}
-                    <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap pl-6">
+                    <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap pl-6 font-sans">
                       {entry.text}
                     </div>
                   </div>
@@ -1302,7 +1933,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       {/* 2-C. 직접 Action Item 관리 모드 */}
       {activeSubMode === 'action_items' && (
         <div className="space-y-6">
-          {/* Action Item 추가 폼 */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             <h3 className="text-sm font-bold text-slate-900 mb-3 flex items-center gap-1.5">
               <CheckSquare className="w-4 h-4 text-blue-600" />
@@ -1364,7 +1994,6 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
             </form>
           </div>
 
-          {/* Action Item 목록 */}
           <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
             <h3 className="text-sm font-bold text-slate-900 mb-3">
               등록된 Action Items ({(meeting.manualActionItems || []).length}건)
@@ -1464,10 +2093,15 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                   }`}
                 >
                   <div className="flex items-center justify-between mb-1.5">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-[11px] text-slate-500 font-semibold">
                         {item.timeLabel}
                       </span>
+                      {item.agendaTitle && (
+                        <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">
+                          {item.agendaTitle}
+                        </span>
+                      )}
                       <span className="font-bold text-slate-900">
                         {item.speakerName}
                       </span>
@@ -1487,7 +2121,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
                       )}
                     </div>
                   </div>
-                  <p className="text-slate-800 whitespace-pre-wrap">{item.text}</p>
+                  <p className="text-slate-800 whitespace-pre-wrap font-sans">{item.text}</p>
                 </div>
               ))}
             </div>

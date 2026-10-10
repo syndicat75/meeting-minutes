@@ -9,27 +9,29 @@ import {
   ColumnDefinition,
   MeetingRow,
   MeetingViewSettings,
+  DEFAULT_MEETING_CATEGORIES,
 } from '../types/meetingUniversal';
 import { Meeting, MeetingContentRow } from '../types/meeting';
 import { logger } from '../utils/logger';
 
+export { DEFAULT_MEETING_CATEGORIES };
+
 /**
  * 기본 추천 구분 목록 (선택형 + 직접 입력 가능)
+ * DEFAULT_MEETING_CATEGORIES를 최우선 표준으로 배치
  */
 export const DEFAULT_RECOMMENDED_CATEGORIES: string[] = [
-  '개회',
+  ...DEFAULT_MEETING_CATEGORIES,
   '개회선언',
   '개회인사',
   '회의 취지 설명',
   '전 회의 결과 확인',
   '전 분기 안건 이행사항',
   '안건 설명',
-  '보고사항',
   '우수사례 발표',
   '사고사례 발표',
   '사고사례 분석',
   '벤치마킹',
-  '논의',
   '질의',
   '답변',
   '의견',
@@ -40,11 +42,8 @@ export const DEFAULT_RECOMMENDED_CATEGORIES: string[] = [
   '검토사항',
   '심의',
   '의결',
-  '결정사항',
   '조치사항',
   '향후계획',
-  '기타의견',
-  '폐회',
   '폐회선언',
 ];
 
@@ -235,7 +234,7 @@ export const BUILT_IN_MEETING_TEMPLATES: MeetingTemplate[] = [
     name: '일반 업무회의',
     description: '부서별 업무 보고, 현안 논의, 결정사항 및 Action Item 도출에 최적화된 표준 업무회의 양식',
     typeCategory: '일반',
-    categories: ['보고사항', '진행사항', '문제점', '논의', '결정사항', 'Action Item', '기타의견', '폐회'],
+    categories: [...DEFAULT_MEETING_CATEGORIES],
     defaultColumns: [
       ...SYSTEM_DEFAULT_COLUMNS,
       { ...STANDARD_OPTIONAL_COLUMNS.find((c) => c.key === 'decision')!, visible: true },
@@ -472,11 +471,25 @@ export function deleteUserCustomTemplate(templateId: string): boolean {
 export function ensureMeetingUniversalFields(meeting: Meeting): Meeting {
   if (!meeting) return meeting;
 
-  // 1. 카테고리(구분) 목록 보장
+  // 1. 카테고리(구분) 목록 보장 (기본 공통 구분 포함 및 기존 데이터 완벽 보존)
   let meetingCategories = meeting.meetingCategories;
   if (!meetingCategories || meetingCategories.length === 0) {
     const defaultTemplate = getMeetingTemplateById(meeting.meetingTemplateId || 'general_business');
-    meetingCategories = defaultTemplate ? [...defaultTemplate.categories] : [...DEFAULT_RECOMMENDED_CATEGORIES];
+    meetingCategories = defaultTemplate ? [...defaultTemplate.categories] : [...DEFAULT_MEETING_CATEGORIES];
+  } else {
+    // 만약 기존 기본 목록에서 '개회'나 '안건'이 누락되어 있다면 순서에 맞추어 보충하되 사용자 정의 구분도 보존
+    const hasGaewhe = meetingCategories.includes('개회');
+    const hasAngun = meetingCategories.includes('안건');
+    if (!hasGaewhe || !hasAngun) {
+      const merged: string[] = [];
+      for (const defCat of DEFAULT_MEETING_CATEGORIES) {
+        if (!merged.includes(defCat)) merged.push(defCat);
+      }
+      for (const existingCat of meetingCategories) {
+        if (!merged.includes(existingCat)) merged.push(existingCat);
+      }
+      meetingCategories = merged;
+    }
   }
 
   // 2. 컬럼 정의 보장
