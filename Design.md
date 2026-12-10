@@ -622,4 +622,24 @@ AI 일괄 전사 요청 (동시 2개 청크 제한 워커 풀로 순차/병렬 �
 - **`ManualEntryTab.tsx`**: 발언 수정/삭제 시 연동된 `row_manual_{id}` 행도 자동 갱신·정리하며, `[본문 표(MeetingRows)로 연동]` 실행 시 중복 추가 대신 기존 연동 행을 업서트(Upsert)합니다.
 - **`UniversalMeetingContent.tsx`**: `row_manual_{id}` 행 수정 시 대응하는 `manualEntries` 항목의 `text`, `category`, `speakerName`, `agendaTitle`을 즉시 역동기화합니다.
 
+---
+
+## 16. 표형 회의록 컬럼 너비 배분 및 가독성 최적화 아키텍처
+
+표형 회의록(`UniversalMeetingContent`)에서 `회의 내용` 컬럼이 과도하게 좁아져 한글이 한 글자씩 세로로 줄바꿈되던 문제를 해결하기 위해 중앙화된 `<colgroup>` 비율 계산 및 최소 너비 보호 체계를 구축했습니다.
+
+### 16.1. 중앙 컬럼 레이아웃 설정 (`src/config/tableLayoutConfig.ts`)
+- **`COLUMN_WIDTHS`**: 중요도 우선순위에 따라 컬럼별 기본 비율과 최소 너비(`minWidthPx`)를 중앙 관리합니다.
+  - 번호(`4%`, min `50px`), 구분(`10%`, min `115px`), 화자(`11%`, min `135px`), **회의 내용(`31%`, min `400px`)**, 결정사항(`14%`, min `190px`), 조치사항(`14%`, min `190px`), 담당자(`7.5%`, min `100px`), 기한(`7.5%`, min `110px`), 관리(`8.5%`, min `120px`).
+- **`computeMeetingTableLayout(visibleCols)`**:
+  - 표시 중인 컬럼과 사용자 지정 너비 프리셋(`좁게 / 보통 / 넓게`)을 기준으로 각 `<col>`의 정규화 백분율과 테이블 전체 `min-width`(기본 `1360px` 이상)를 자동 산출합니다.
+  - 사용자 정의 컬럼이 추가되더라도 `회의 내용` 최소 너비(`320px~400px+`)를 축소하지 않고 테이블 전체 최소폭을 확장하여 가로 스크롤로 가독성을 보호합니다.
+
+### 16.2. 문장 줄바꿈, 정렬 및 컬럼 설정 연동
+- **자연스러운 한국어 줄바꿈**: 본문 셀에 `whitespace-pre-line break-keep [overflow-wrap:anywhere]`와 `line-height: 1.6~1.65`를 적용하여 단어 단위로 자연스럽게 줄바꿈되면서도 긴 URL로 인한 표 깨짐을 방지합니다.
+- **헤더 및 상단 정렬**: 모든 `<th>`에 `white-space: nowrap`을 적용하여 헤더 세로 쪼개짐을 방지하고, 본문 셀에 `vertical-align: top` 및 `px-3.5 py-3.5` 여백을 적용했습니다.
+- **컬럼 너비 설정 연동 (`ColumnConfigModal.tsx`)**: 컬럼별 너비 프리셋(`좁게 / 보통 / 넓게`) 선택 및 사용자 정의 컬럼 생성 시 기본 너비 지정 기능을 제공합니다.
+- **모바일 및 좁은 창 대응**: 좁은 화면에서는 가로 스크롤을 허용하고 `[카드형 전환]` 빠른 버튼을 제공하여 표가 무리하게 압축되지 않도록 보호합니다.
+
+
 

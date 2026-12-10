@@ -49,6 +49,7 @@ import { TemplateModal } from './TemplateModal';
 import { AiStructureReviewModal } from './AiStructureReviewModal';
 import { requestAiMeetingStructure } from '../../../services/meetingStructureClientService';
 import { syncSavedMeetingRowToManualEntries } from '../../../utils/transcriptNormalizer';
+import { computeMeetingTableLayout } from '../../../config/tableLayoutConfig';
 import { logger } from '../../../utils/logger';
 
 interface UniversalMeetingContentProps {
@@ -348,8 +349,15 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
     });
   };
 
-  // 표형 뷰에서 동일 구분 병합(rowSpan) 계산
-  const visibleCols = columns.filter((c) => c.visible);
+  // 표형 뷰에서 표시할 컬럼 및 중앙화된 colgroup/최소 너비 계산
+  const visibleCols = React.useMemo(
+    () => columns.filter((c) => c.visible),
+    [columns]
+  );
+  const tableLayout = React.useMemo(
+    () => computeMeetingTableLayout(visibleCols),
+    [visibleCols]
+  );
 
   // 셀 병합용 rowSpan 맵 계산: { [rowIndex]: spanCount }
   const categoryRowSpans: Record<number, number> = {};
@@ -587,25 +595,76 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
           </div>
         </div>
       ) : viewMode === 'table' ? (
-        /* A. 표형 (Table View) */
+        /* A. 표형 (Table View) - 중앙 컬럼 비율/최소폭 + 자연스러운 한국어 줄바꿈 + 가로 스크롤 보호 */
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
+          {/* 모바일 / 좁은 창 안내 바 (표 압축 방지 및 카드형 빠른 전환) */}
+          <div className="md:hidden px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+            <span>표 전체를 좌우로 스크롤하여 가독성 있게 보실 수 있습니다.</span>
+            <button
+              type="button"
+              onClick={() => handleSetViewMode('card')}
+              className="shrink-0 px-2 py-1 bg-white border border-slate-300 rounded font-semibold text-blue-700 hover:bg-blue-50"
+            >
+              카드형 전환
+            </button>
+          </div>
+
+          <div className="overflow-x-auto w-full">
+            <table
+              style={{ minWidth: `${tableLayout.tableMinWidthPx}px` }}
+              className="w-full table-fixed text-left text-xs border-collapse"
+            >
+              <colgroup>
+                <col
+                  style={{
+                    width: `${tableLayout.numberColumn.percentWidth}%`,
+                    minWidth: `${tableLayout.numberColumn.minWidthPx}px`,
+                  }}
+                />
+                {visibleCols.map((col) => {
+                  const colSpec = tableLayout.dynamicColumns[col.key];
+                  return (
+                    <col
+                      key={`colspec_${col.id}`}
+                      style={{
+                        width: colSpec ? `${colSpec.percentWidth}%` : 'auto',
+                        minWidth: colSpec ? `${colSpec.minWidthPx}px` : '120px',
+                      }}
+                    />
+                  );
+                })}
+                <col
+                  style={{
+                    width: `${tableLayout.managementColumn.percentWidth}%`,
+                    minWidth: `${tableLayout.managementColumn.minWidthPx}px`,
+                  }}
+                />
+              </colgroup>
+
               <thead>
-                <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold text-[11px] divide-x divide-slate-200">
-                  <th className="py-2.5 px-3 w-12 text-center">번호</th>
-                  {visibleCols.map((col) => (
-                    <th
-                      key={col.id}
-                      style={{ width: col.width || 'auto' }}
-                      className="py-2.5 px-3"
-                    >
-                      {col.label}
-                    </th>
-                  ))}
-                  <th className="py-2.5 px-3 w-28 text-center">관리</th>
+                <tr className="bg-slate-100 border-b border-slate-200 text-slate-700 font-bold text-xs divide-x divide-slate-200">
+                  <th className="py-3 px-2 text-center align-middle whitespace-nowrap">
+                    번호
+                  </th>
+                  {visibleCols.map((col) => {
+                    const colSpec = tableLayout.dynamicColumns[col.key];
+                    return (
+                      <th
+                        key={col.id}
+                        className={`py-3 px-3.5 align-middle whitespace-nowrap ${
+                          colSpec?.align === 'center' ? 'text-center' : 'text-left'
+                        }`}
+                      >
+                        {col.label}
+                      </th>
+                    );
+                  })}
+                  <th className="py-3 px-2.5 text-center align-middle whitespace-nowrap">
+                    관리
+                  </th>
                 </tr>
               </thead>
+
               <tbody className="divide-y divide-slate-200 text-slate-800 font-sans">
                 {rows.map((row, idx) => {
                   const shouldRenderCategory = !mergeCategoryCells || categoryRowSpans[idx] !== undefined;
@@ -614,7 +673,7 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                   return (
                     <tr key={row.id} className="hover:bg-slate-50/80 transition-colors divide-x divide-slate-100">
                       {/* 순서 번호 */}
-                      <td className="py-3 px-2 text-center text-slate-400 font-mono text-[11px] bg-slate-50/50">
+                      <td className="py-3.5 px-2 align-top text-center text-slate-500 font-mono text-xs tabular-nums bg-slate-50/50">
                         {idx + 1}
                       </td>
 
@@ -627,23 +686,26 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                             <td
                               key={col.id}
                               rowSpan={rowSpan}
-                              className="py-3 px-3 align-top font-bold text-slate-900 bg-slate-50/40 border-r border-slate-200"
+                              className="py-3.5 px-3.5 align-top font-bold text-slate-900 bg-slate-50/40 border-r border-slate-200"
                             >
-                              <span className="inline-block px-2.5 py-1 bg-blue-100 text-blue-900 rounded font-bold text-xs">
+                              <span className="inline-block max-w-full px-2.5 py-1 bg-blue-100 text-blue-900 rounded-md font-bold text-xs leading-snug break-keep [overflow-wrap:anywhere]">
                                 {row.category}
                               </span>
                             </td>
                           );
                         }
 
-                        // 화자(speakerName)
+                        // 화자(speakerName) - 1~2줄 자연 표시, 세로 1글자 쪼개짐 방지
                         if (col.key === 'speakerName') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top font-semibold text-slate-700 whitespace-nowrap">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top font-semibold text-slate-700 text-xs leading-[1.6] break-keep [overflow-wrap:anywhere]"
+                            >
                               {row.speakerName ? (
-                                <span className="flex items-center gap-1">
-                                  <User className="w-3 h-3 text-slate-400" />
-                                  {row.speakerName}
+                                <span className="inline-flex items-start gap-1.5">
+                                  <User className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                  <span>{row.speakerName}</span>
                                 </span>
                               ) : (
                                 <span className="text-slate-300 font-normal italic">-</span>
@@ -652,10 +714,13 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                           );
                         }
 
-                        // 회의 내용(content)
+                        // 회의 내용(content) - 최우선 가독성: 단어 단위 줄바꿈(keep-all) + 긴 URL 안전 보호
                         if (col.key === 'content') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top text-slate-800 leading-relaxed whitespace-pre-line">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top text-[13px] text-slate-800 leading-[1.65] whitespace-pre-line break-keep [overflow-wrap:anywhere]"
+                            >
                               {row.content}
                             </td>
                           );
@@ -664,7 +729,10 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                         // 상위 안건
                         if (col.key === 'agendaTitle') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top text-slate-600">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top text-xs text-slate-700 leading-[1.6] whitespace-pre-line break-keep [overflow-wrap:anywhere]"
+                            >
                               {row.agendaTitle || '-'}
                             </td>
                           );
@@ -673,9 +741,12 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                         // 결정사항
                         if (col.key === 'decision') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top text-emerald-800 font-semibold">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top text-xs text-emerald-800 font-semibold leading-[1.6] whitespace-pre-line break-keep [overflow-wrap:anywhere]"
+                            >
                               {row.decision ? (
-                                <div className="flex items-start gap-1">
+                                <div className="flex items-start gap-1.5">
                                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
                                   <span>{row.decision}</span>
                                 </div>
@@ -686,10 +757,13 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                           );
                         }
 
-                        // 조치과제
+                        // 조치사항
                         if (col.key === 'actionItemTask') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top text-blue-800">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top text-xs text-blue-800 leading-[1.6] whitespace-pre-line break-keep [overflow-wrap:anywhere]"
+                            >
                               {row.actionItemTask || '-'}
                             </td>
                           );
@@ -698,7 +772,10 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                         // 담당자
                         if (col.key === 'assignee') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top text-slate-700 whitespace-nowrap">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top text-xs text-slate-700 leading-[1.6] break-keep [overflow-wrap:anywhere]"
+                            >
                               {row.assignee || '-'}
                             </td>
                           );
@@ -707,17 +784,29 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                         // 기한
                         if (col.key === 'dueDate') {
                           return (
-                            <td key={col.id} className="py-3 px-3 align-top text-slate-600 whitespace-nowrap font-mono text-[11px]">
+                            <td
+                              key={col.id}
+                              className="py-3.5 px-3.5 align-top text-xs text-slate-600 whitespace-nowrap font-mono tabular-nums"
+                            >
                               {row.dueDate || '-'}
                             </td>
                           );
                         }
 
-                        // 사용자 정의 컬럼 필드
-                        const customVal = row.customFields?.[col.key];
+                        // 사용자 정의 컬럼 및 기타 확장 컬럼
+                        const customVal =
+                          row.customFields?.[col.key] !== undefined
+                            ? row.customFields[col.key]
+                            : (row as Record<string, any>)[col.key];
+                        const colSpec = tableLayout.dynamicColumns[col.key];
                         return (
-                          <td key={col.id} className="py-3 px-3 align-top text-slate-700">
-                            {customVal !== undefined && customVal !== null
+                          <td
+                            key={col.id}
+                            className={`py-3.5 px-3.5 align-top text-xs text-slate-700 leading-[1.6] whitespace-pre-line break-keep [overflow-wrap:anywhere] ${
+                              colSpec?.align === 'center' ? 'text-center' : 'text-left'
+                            }`}
+                          >
+                            {customVal !== undefined && customVal !== null && customVal !== ''
                               ? typeof customVal === 'boolean'
                                 ? customVal
                                   ? '✓ 예'
@@ -728,9 +817,9 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
                         );
                       })}
 
-                      {/* 관리 버튼 (순서, 수정, 삭제, 조치등록) */}
-                      <td className="py-3 px-2 align-top text-center whitespace-nowrap">
-                        <div className="flex items-center justify-center space-x-1">
+                      {/* 관리 버튼 (순서, 수정, 조치등록, 삭제 - 한 줄 최소폭) */}
+                      <td className="py-3.5 px-2 align-top text-center whitespace-nowrap">
+                        <div className="inline-flex items-center justify-center gap-0.5">
                           <button
                             type="button"
                             disabled={idx === 0}

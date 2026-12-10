@@ -105,6 +105,11 @@ export type ColumnType =
   | 'status'; // 상태 배지
 
 /**
+ * 컬럼 너비 프리셋 구분 (좁게 / 보통 / 넓게)
+ */
+export type ColumnWidthPreset = 'narrow' | 'normal' | 'wide';
+
+/**
  * 회의록 컬럼 정의 (사용자 정의 컬럼 및 순서 관리)
  */
 export interface ColumnDefinition {
@@ -115,6 +120,8 @@ export interface ColumnDefinition {
   visible: boolean;
   order: number;
   width?: string;
+  widthPreset?: ColumnWidthPreset; // 사용자 설정 너비 프리셋 (좁게, 보통, 넓게)
+  minWidth?: string; // 최소 너비 (예: '360px')
   isSystem?: boolean; // 구분(category), 화자(speaker), 내용(content)은 기본 필수
   options?: string[]; // select 타입용 선택지 목록
   placeholder?: string;

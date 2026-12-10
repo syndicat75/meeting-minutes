@@ -5,7 +5,7 @@
  * 추가, 삭제 및 순서 변경을 완벽하게 지원합니다.
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Plus,
@@ -14,14 +14,22 @@ import {
   ArrowDown,
   Columns3,
   Sliders,
-  Check,
   RotateCcw,
 } from 'lucide-react';
-import { ColumnDefinition, ColumnType } from '../../../types/meetingUniversal';
+import {
+  ColumnDefinition,
+  ColumnType,
+  ColumnWidthPreset,
+} from '../../../types/meetingUniversal';
 import {
   SYSTEM_DEFAULT_COLUMNS,
   STANDARD_OPTIONAL_COLUMNS,
 } from '../../../config/meetingTemplates';
+import {
+  COLUMN_WIDTH_PRESET_LABELS,
+  getDefaultWidthPresetForColumn,
+} from '../../../config/tableLayoutConfig';
+import { logger } from '../../../utils/logger';
 
 interface ColumnConfigModalProps {
   isOpen: boolean;
@@ -42,13 +50,24 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
   const [newLabel, setNewLabel] = useState('');
   const [newKey, setNewKey] = useState('');
   const [newType, setNewType] = useState<ColumnType>('text');
-  const [newWidth, setNewWidth] = useState('120px');
+  const [newWidthPreset, setNewWidthPreset] = useState<ColumnWidthPreset>('normal');
   const [newOptionsStr, setNewOptionsStr] = useState('');
   const [isAddingCustom, setIsAddingCustom] = useState(false);
 
+  useEffect(() => {
+    if (isOpen) {
+      setColumnList([...columns]);
+    }
+  }, [isOpen, columns]);
+
   if (!isOpen) return null;
 
+  /**
+   * 컬럼 표시 여부 토글
+   * @param {string} id 컬럼 ID
+   */
   const handleToggleVisible = (id: string) => {
+    logger.info('handleToggleVisible called', { id });
     setColumnList(
       columnList.map((col) => {
         if (col.id === id) {
@@ -60,7 +79,25 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
     );
   };
 
+  /**
+   * 컬럼 너비 프리셋(좁게/보통/넓게) 변경
+   * @param {string} id 컬럼 ID
+   * @param {ColumnWidthPreset} preset 선택된 너비 프리셋
+   */
+  const handleChangeWidthPreset = (id: string, preset: ColumnWidthPreset) => {
+    logger.info('handleChangeWidthPreset called', { id, preset });
+    setColumnList(
+      columnList.map((col) => (col.id === id ? { ...col, widthPreset: preset } : col))
+    );
+  };
+
+  /**
+   * 컬럼 순서 이동
+   * @param {number} index 현재 인덱스
+   * @param {'up' | 'down'} direction 이동 방향
+   */
   const handleMove = (index: number, direction: 'up' | 'down') => {
+    logger.info('handleMove column called', { index, direction });
     if (direction === 'up' && index === 0) return;
     if (direction === 'down' && index === columnList.length - 1) return;
     const targetIdx = direction === 'up' ? index - 1 : index + 1;
@@ -72,11 +109,20 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
     setColumnList(updated.map((c, i) => ({ ...c, order: i })));
   };
 
+  /**
+   * 사용자 정의 컬럼 삭제
+   * @param {string} id 컬럼 ID
+   */
   const handleDeleteCustom = (id: string) => {
+    logger.info('handleDeleteCustom called', { id });
     setColumnList(columnList.filter((col) => col.id !== id));
   };
 
+  /**
+   * 새 사용자 정의 컬럼 추가
+   */
   const handleAddCustomColumn = () => {
+    logger.info('handleAddCustomColumn called', { label: newLabel, type: newType, preset: newWidthPreset });
     const trimmedLabel = newLabel.trim();
     if (!trimmedLabel) {
       alert('컬럼명을 입력하세요.');
@@ -101,6 +147,12 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
       }
     }
 
+    const widthByPreset: Record<ColumnWidthPreset, string> = {
+      narrow: '110px',
+      normal: '150px',
+      wide: '230px',
+    };
+
     const newCol: ColumnDefinition = {
       id: `col_custom_${Date.now()}`,
       key,
@@ -108,7 +160,9 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
       type: newType,
       visible: true,
       order: columnList.length,
-      width: newWidth || '120px',
+      width: widthByPreset[newWidthPreset],
+      widthPreset: newWidthPreset,
+      minWidth: widthByPreset[newWidthPreset],
       options: parsedOptions,
       isSystem: false,
     };
@@ -116,6 +170,7 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
     setColumnList([...columnList, newCol]);
     setNewLabel('');
     setNewKey('');
+    setNewWidthPreset('normal');
     setNewOptionsStr('');
     setIsAddingCustom(false);
   };
@@ -194,66 +249,88 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
               </button>
             </div>
 
-            <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto bg-white">
-              {columnList.map((col, idx) => (
-                <div key={col.id} className="px-3 py-2 flex items-center justify-between hover:bg-slate-50">
-                  <div className="flex items-center space-x-2 flex-1">
-                    <input
-                      type="checkbox"
-                      id={`col_check_${col.id}`}
-                      checked={col.visible}
-                      disabled={col.isSystem}
-                      onChange={() => handleToggleVisible(col.id)}
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50 cursor-pointer"
-                    />
-                    <label
-                      htmlFor={`col_check_${col.id}`}
-                      className={`font-semibold cursor-pointer ${col.visible ? 'text-slate-900' : 'text-slate-400'}`}
-                    >
-                      {col.label}
-                    </label>
-                    <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded font-mono">
-                      {col.type}
-                    </span>
-                    {col.isSystem && (
-                      <span className="text-[10px] text-blue-600 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded font-semibold">
-                        기본필수
+            <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto bg-white">
+              {columnList.map((col, idx) => {
+                const currentPreset = getDefaultWidthPresetForColumn(col);
+                return (
+                  <div key={col.id} className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50">
+                    <div className="flex items-center space-x-2 flex-1 min-w-0">
+                      <input
+                        type="checkbox"
+                        id={`col_check_${col.id}`}
+                        checked={col.visible}
+                        disabled={col.isSystem}
+                        onChange={() => handleToggleVisible(col.id)}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-50 cursor-pointer shrink-0"
+                      />
+                      <label
+                        htmlFor={`col_check_${col.id}`}
+                        className={`font-semibold cursor-pointer truncate ${col.visible ? 'text-slate-900' : 'text-slate-400'}`}
+                      >
+                        {col.label}
+                      </label>
+                      <span className="text-[10px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded font-mono shrink-0">
+                        {col.type}
                       </span>
-                    )}
-                  </div>
+                      {col.isSystem && (
+                        <span className="text-[10px] text-blue-600 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded font-semibold shrink-0">
+                          기본필수
+                        </span>
+                      )}
+                    </div>
 
-                  <div className="flex items-center space-x-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => handleMove(idx, 'up')}
-                      className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded hover:bg-slate-100"
-                      title="왼쪽(위)으로 이동"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === columnList.length - 1}
-                      onClick={() => handleMove(idx, 'down')}
-                      className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded hover:bg-slate-100"
-                      title="오른쪽(아래)으로 이동"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                    {!col.isSystem && (
+                    <div className="flex items-center space-x-1.5 shrink-0">
+                      {/* 컬럼 너비 프리셋 선택 */}
+                      <select
+                        aria-label={`${col.label} 너비 설정`}
+                        value={currentPreset}
+                        onChange={(e) =>
+                          handleChangeWidthPreset(col.id, e.target.value as ColumnWidthPreset)
+                        }
+                        className="text-[11px] px-1.5 py-1 bg-slate-50 border border-slate-200 rounded text-slate-700 font-medium focus:ring-1 focus:ring-blue-500"
+                        title="컬럼 너비 비율 선택"
+                      >
+                        {(Object.keys(COLUMN_WIDTH_PRESET_LABELS) as ColumnWidthPreset[]).map(
+                          (presetKey) => (
+                            <option key={presetKey} value={presetKey}>
+                              {COLUMN_WIDTH_PRESET_LABELS[presetKey]}
+                            </option>
+                          )
+                        )}
+                      </select>
+
                       <button
                         type="button"
-                        onClick={() => handleDeleteCustom(col.id)}
-                        className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-slate-100 ml-1"
-                        title="컬럼 완전히 제거"
+                        disabled={idx === 0}
+                        onClick={() => handleMove(idx, 'up')}
+                        className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded hover:bg-slate-100"
+                        title="왼쪽(위)으로 이동"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <ArrowUp className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        disabled={idx === columnList.length - 1}
+                        onClick={() => handleMove(idx, 'down')}
+                        className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 rounded hover:bg-slate-100"
+                        title="오른쪽(아래)으로 이동"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      {!col.isSystem && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustom(col.id)}
+                          className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-slate-100 ml-0.5"
+                          title="컬럼 완전히 제거"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
@@ -301,7 +378,7 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
 
             {isAddingCustom && (
               <div className="space-y-3 pt-2 border-t border-slate-200 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                       컬럼 표시 이름 (필수)
@@ -331,6 +408,20 @@ export const ColumnConfigModal: React.FC<ColumnConfigModalProps> = ({
                       <option value="checkbox">체크박스 (참/거짓)</option>
                       <option value="attendee">참석자 선택</option>
                       <option value="status">진행 상태 배지</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      기본 너비
+                    </label>
+                    <select
+                      value={newWidthPreset}
+                      onChange={(e) => setNewWidthPreset(e.target.value as ColumnWidthPreset)}
+                      className="w-full p-2 bg-white border border-slate-300 rounded text-xs"
+                    >
+                      <option value="narrow">좁게</option>
+                      <option value="normal">보통</option>
+                      <option value="wide">넓게</option>
                     </select>
                   </div>
                 </div>
