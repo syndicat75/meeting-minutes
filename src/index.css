@@ -48,7 +48,7 @@
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 !important;
-    padding: 10mm !important;
+    padding: 0 !important;
     box-shadow: none !important;
     border: none !important;
   }
@@ -58,6 +58,29 @@
     page-break-inside: auto;
     width: 100% !important;
     border-collapse: collapse !important;
+  }
+
+  /* 회의 내용 표는 고정 레이아웃 + 한글 단어 단위 줄바꿈으로 가독성을 보호 */
+  .print-meeting-content-table {
+    table-layout: fixed !important;
+    width: 100% !important;
+  }
+
+  .print-meeting-content-table th,
+  .print-meeting-content-table td {
+    word-break: keep-all !important;
+    overflow-wrap: break-word !important;
+    vertical-align: top !important;
+  }
+
+  .print-meeting-content-table th {
+    white-space: nowrap !important;
+    vertical-align: middle !important;
+  }
+
+  .print-meeting-content-table .print-content-cell {
+    white-space: pre-wrap !important;
+    line-height: 1.55 !important;
   }
 
   tr {
