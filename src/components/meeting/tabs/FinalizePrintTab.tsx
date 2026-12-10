@@ -21,8 +21,9 @@ import {
   Check,
 } from 'lucide-react';
 import { Meeting } from '../../../types/meeting';
-import { formatKoreanDate, formatKoreanDateTime } from '../../../utils/formatters';
+import { formatDuration, formatKoreanDate, formatKoreanDateTime } from '../../../utils/formatters';
 import { logger } from '../../../utils/logger';
+import { buildUnifiedTranscriptEntries } from '../../../utils/transcriptNormalizer';
 
 interface FinalizePrintTabProps {
   meeting: Meeting;
@@ -49,6 +50,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
     (meeting.meetingColumns?.filter((c) => c.visible).length ?? 3) >= 6 ? 'landscape' : 'portrait'
   );
   const [includePhotosInPrint, setIncludePhotosInPrint] = useState<boolean>(true);
+  const [includeFullTranscriptInPrint, setIncludeFullTranscriptInPrint] = useState<boolean>(true);
 
   const isOwner = meeting.ownerId === currentUserId || currentUserId === 'local_user';
   const isFinalized = meeting.status === 'finalized';
@@ -86,6 +88,12 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
         speakerName: '',
         content: cr.content,
       }));
+
+  // 화자별 대화록 화면과 동일한 공통 정규화 로직을 사용해
+  // AI 전사 + 직접 작성 + 연동 meetingRows 전문을 중복 없이 인쇄용으로 구성한다.
+  const fullTranscriptEntries = buildUnifiedTranscriptEntries(meeting).filter(
+    (entry) => entry.isOfficial !== false && !entry.isEmptyText
+  );
 
   const visiblePrintCols = (meeting.meetingColumns && meeting.meetingColumns.length > 0
     ? meeting.meetingColumns
@@ -308,6 +316,17 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* 전체 화자별 대화록 전문 인쇄 포함 토글 */}
+          <label className="flex items-center space-x-1.5 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeFullTranscriptInPrint}
+              onChange={(e) => setIncludeFullTranscriptInPrint(e.target.checked)}
+              className="w-3.5 h-3.5 text-blue-600 rounded"
+            />
+            <span>전체 회의내용 포함</span>
+          </label>
+
           {/* 사진 인쇄 포함 토글 */}
           <label className="flex items-center space-x-1.5 text-xs text-slate-300 cursor-pointer select-none">
             <input
@@ -464,7 +483,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
         {/* 3. 회의 내용 및 심의 결과 표 (범용 회의록 표) */}
         <div className="mb-6">
           <h2 className="text-sm font-bold text-slate-900 mb-2">
-            ■ 회의 내용 및 심의·의결 결과
+            ■ 회의 내용 및 심의·의결 결과 (정리본)
           </h2>
           <table className="print-meeting-content-table w-full border-collapse border border-slate-900 text-xs">
             <colgroup>
@@ -650,7 +669,55 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
           )}
         </div>
 
-        {/* 4. 확정 결정 사항 및 후속 조치 요약 표 (AI Action Items + 직접 작성 Action Items 결합) */}
+        {/* 4. 전체 회의 내용: 화자별 대화록 전문 */}
+        {includeFullTranscriptInPrint && fullTranscriptEntries.length > 0 && (
+          <div className="page-break-before pt-2 mb-6">
+            <div className="mb-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                ■ 전체 회의 내용 (화자별 대화록 전문)
+              </h2>
+              <p className="text-[10px] text-slate-500 mt-0.5">
+                AI 전사 및 직접 작성 내용을 화자별 대화록과 동일한 최종 수정본 기준으로 출력합니다.
+              </p>
+            </div>
+            <table className="print-full-transcript-table w-full border-collapse border border-slate-900 text-xs">
+              <colgroup>
+                <col style={{ width: '10%' }} />
+                <col style={{ width: '13%' }} />
+                <col style={{ width: '17%' }} />
+                <col style={{ width: '60%' }} />
+              </colgroup>
+              <thead>
+                <tr className="bg-slate-100 font-bold text-center">
+                  <th className="border border-slate-900 p-2 whitespace-nowrap">시간</th>
+                  <th className="border border-slate-900 p-2 whitespace-nowrap">구분</th>
+                  <th className="border border-slate-900 p-2 whitespace-nowrap">화자</th>
+                  <th className="border border-slate-900 p-2 whitespace-nowrap">전체 회의 내용</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fullTranscriptEntries.map((entry) => (
+                  <tr key={`${entry.originCollection}_${entry.id}`}>
+                    <td className="border border-slate-900 p-2 align-top text-center whitespace-nowrap font-mono text-[10px]">
+                      {entry.hasExplicitTimestamp ? formatDuration(entry.timestampSeconds) : '-'}
+                    </td>
+                    <td className="border border-slate-900 p-2 align-top text-center break-keep [overflow-wrap:break-word]">
+                      {entry.category || '-'}
+                    </td>
+                    <td className="border border-slate-900 p-2 align-top font-semibold text-center break-keep [overflow-wrap:break-word]">
+                      {entry.speakerName || '화자 미지정'}
+                    </td>
+                    <td className="print-full-transcript-content border border-slate-900 p-2.5 align-top whitespace-pre-wrap leading-relaxed break-keep [overflow-wrap:break-word]">
+                      {entry.text}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* 5. 확정 결정 사항 및 후속 조치 요약 표 (AI Action Items + 직접 작성 Action Items 결합) */}
         {((meeting.summary && meeting.summary.actionItems && meeting.summary.actionItems.length > 0) ||
           (meeting.manualActionItems && meeting.manualActionItems.length > 0)) && (
           <div className="avoid-break mb-6">
@@ -704,7 +771,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
           </div>
         )}
 
-        {/* 5. 첨부 서류: 회의 사진 (인쇄 포함 체크된 경우 2열 그리드로 출력) */}
+        {/* 6. 첨부 서류: 회의 사진 (인쇄 포함 체크된 경우 2열 그리드로 출력) */}
         {includePhotosInPrint && meeting.photos && meeting.photos.length > 0 && (
           <div className="page-break-before pt-6">
             <h2 className="text-sm font-bold text-slate-900 mb-3">
