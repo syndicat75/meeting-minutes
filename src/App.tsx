@@ -4,13 +4,17 @@
  * 인증 상태 구독, 회의 목록/상세 전환 라우팅, Firebase 설정 모달 및 삭제 확인 모달을 관리합니다.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Header } from './components/common/Header';
 import { Footer } from './components/common/Footer';
 import { FirebaseConfigModal } from './components/common/FirebaseConfigModal';
 import { ConfirmModal } from './components/common/ConfirmModal';
+import { PWAInstallBanner } from './components/pwa/PWAInstallBanner';
+import { PWAStatusAndUpdateToast } from './components/pwa/PWAStatusAndUpdateToast';
 import { MeetingListView } from './components/meeting/MeetingListView';
 import { MeetingDetailView } from './components/meeting/MeetingDetailView';
+import { usePWAInstall } from './hooks/usePWAInstall';
+import { useDocumentTitle } from './hooks/useDocumentTitle';
 import { Meeting } from './types/meeting';
 import { AppUser, FirebaseConnectionStatus, AuthErrorInfo } from './types/auth';
 import {
@@ -28,7 +32,7 @@ import {
   getFirebaseStatus,
   parseFirebaseAuthError,
 } from './services/firebase';
-import { AlertCircle, X, ExternalLink } from 'lucide-react';
+import { AlertCircle, X } from 'lucide-react';
 import { logger } from './utils/logger';
 
 /**
@@ -48,6 +52,13 @@ export function App() {
   const [isDeleting, setIsDeleting] = useState<boolean>(false);
   const [authError, setAuthError] = useState<AuthErrorInfo | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [isNewMeetingDraft, setIsNewMeetingDraft] = useState<boolean>(false);
+  const initialNewMeetingTitleRef = useRef<string | null>(null);
+  const shortcutHandledRef = useRef<boolean>(false);
+
+  // PWA 설치 감지 및 동적 창 제목 동기화
+  const pwaInstall = usePWAInstall();
+  useDocumentTitle(selectedMeeting ? selectedMeeting.title : null, isNewMeetingDraft);
 
   // 확인 대화상자 상태
   const [confirmModal, setConfirmModal] = useState<{
@@ -143,7 +154,7 @@ export function App() {
   };
 
   // 5. 신규 회의 작성 (ownerUid와 authorName 올바르게 전달)
-  const handleNewMeeting = async () => {
+  const handleNewMeeting = useCallback(async () => {
     logger.info('handleNewMeeting called');
     const ownerUid = currentUser?.uid || 'local_user';
     const authorName = currentUser?.displayName || '관리자';
@@ -152,6 +163,8 @@ export function App() {
     try {
       await saveMeeting(newTemplate, ownerUid);
       setMeetings((prev) => [newTemplate, ...prev]);
+      initialNewMeetingTitleRef.current = newTemplate.title;
+      setIsNewMeetingDraft(true);
       setSelectedMeeting(newTemplate);
     } catch (err: any) {
       logger.error('Failed to create new meeting', err);
@@ -160,7 +173,27 @@ export function App() {
         message: `새 회의를 생성하지 못했습니다: ${err?.message}`,
       });
     }
-  };
+  }, [currentUser]);
+
+  // PWA 매니페스트 바로가기(shortcuts) 쿼리 파라미터 처리 (?action=new-meeting | ?action=list)
+  useEffect(() => {
+    if (shortcutHandledRef.current || isLoading) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const action = params.get('action');
+    if (!action) return;
+
+    shortcutHandledRef.current = true;
+    logger.info('Handling PWA manifest shortcut action', { action });
+    window.history.replaceState({}, '', window.location.pathname);
+
+    if (action === 'new-meeting') {
+      void handleNewMeeting();
+    } else if (action === 'list') {
+      setIsNewMeetingDraft(false);
+      setSelectedMeeting(null);
+    }
+  }, [isLoading, handleNewMeeting]);
 
   // 6. 기존 회의에서 양식 및 참석자만 복사해 새 회의 생성
   const handleDuplicateMeeting = async (sourceMeeting: Meeting) => {
@@ -170,6 +203,7 @@ export function App() {
     try {
       const duplicated = await duplicateMeetingTemplate(sourceMeeting, ownerUid, authorName);
       setMeetings((prev) => [duplicated, ...prev]);
+      setIsNewMeetingDraft(false);
       setSelectedMeeting(duplicated);
       setActionNotice({
         type: 'success',
@@ -230,6 +264,13 @@ export function App() {
   // 8. 회의 상세 업데이트 및 저장
   const handleUpdateMeeting = (updated: Meeting) => {
     logger.debug('handleUpdateMeeting called', { id: updated.id });
+    if (
+      isNewMeetingDraft &&
+      initialNewMeetingTitleRef.current !== null &&
+      updated.title !== initialNewMeetingTitleRef.current
+    ) {
+      setIsNewMeetingDraft(false);
+    }
     setSelectedMeeting(updated);
     setMeetings((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
   };
@@ -250,17 +291,28 @@ export function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 selection:bg-blue-600 selection:text-white">
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 selection:bg-blue-600 selection:text-white overflow-x-hidden">
       {/* 상단 글로벌 네비게이션 헤더 */}
       <Header
         currentUser={currentUser}
         firebaseStatus={firebaseStatus}
         isLoggingIn={isLoggingIn}
+        pwaInstall={pwaInstall}
         onOpenFirebaseModal={() => setIsFirebaseModalOpen(true)}
         onLogin={handleLogin}
         onLogout={handleLogout}
         onNewMeeting={handleNewMeeting}
-        onGoHome={() => setSelectedMeeting(null)}
+        onGoHome={() => {
+          setIsNewMeetingDraft(false);
+          setSelectedMeeting(null);
+        }}
+      />
+
+      {/* 1회성 비침투형 PC 앱(PWA) 설치 안내 배너 */}
+      <PWAInstallBanner
+        isVisible={pwaInstall.showInstallBanner}
+        onInstall={pwaInstall.install}
+        onDismiss={pwaInstall.dismissInstallBanner}
       />
 
       {/* 작업 알림 배너 (성공/실패 토스트) */}
@@ -320,12 +372,15 @@ export function App() {
       )}
 
       {/* 메인 콘텐츠 영역 (목록 뷰 또는 상세 탭 뷰) */}
-      <main className="flex-1">
+      <main className="flex-1 min-w-0">
         {selectedMeeting ? (
           <MeetingDetailView
             meeting={selectedMeeting}
             currentUserId={currentUser?.uid || 'local_user'}
-            onBackToList={() => setSelectedMeeting(null)}
+            onBackToList={() => {
+              setIsNewMeetingDraft(false);
+              setSelectedMeeting(null);
+            }}
             onUpdateMeeting={handleUpdateMeeting}
             onSaveMeeting={handleSaveMeeting}
           />
@@ -333,7 +388,10 @@ export function App() {
           <MeetingListView
             meetings={meetings}
             currentUserId={currentUser?.uid || 'local_user'}
-            onSelectMeeting={(m) => setSelectedMeeting(m)}
+            onSelectMeeting={(m) => {
+              setIsNewMeetingDraft(false);
+              setSelectedMeeting(m);
+            }}
             onNewMeeting={handleNewMeeting}
             onDuplicateMeeting={handleDuplicateMeeting}
             onDeleteMeeting={handleDeleteMeeting}
@@ -367,6 +425,9 @@ export function App() {
         onConfirm={confirmModal.onConfirm}
         onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
       />
+
+      {/* PWA Service Worker 업데이트 및 오프라인 안내 토스트 */}
+      <PWAStatusAndUpdateToast />
     </div>
   );
 }

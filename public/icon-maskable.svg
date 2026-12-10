@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="maskBgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="50%" stop-color="#1e3a8a" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+    <linearGradient id="maskDocGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#eff6ff" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed background for maskable icon (no rounded transparent corners) -->
+  <rect x="0" y="0" width="512" height="512" fill="url(#maskBgGrad)" />
+
+  <!-- Scaled to ~68% and centered inside 80% safe zone -->
+  <g transform="translate(82, 82) scale(0.68)">
+    <path
+      d="M148 96h148l76 76v224c0 17.673-14.327 32-32 32H148c-17.673 0-32-14.327-32-32V128c0-17.673 14.327-32 32-32z"
+      fill="url(#maskDocGrad)"
+    />
+    <path
+      d="M296 96v52c0 13.255 10.745 24 24 24h52L296 96z"
+      fill="#bfdbfe"
+    />
+    <rect x="164" y="196" width="120" height="22" rx="11" fill="#2563eb" />
+    <rect x="164" y="246" width="164" height="18" rx="9" fill="#94a3b8" />
+    <rect x="164" y="286" width="164" height="18" rx="9" fill="#94a3b8" />
+    <rect x="164" y="326" width="110" height="18" rx="9" fill="#cbd5e1" />
+    <circle cx="352" cy="364" r="54" fill="#0f172a" />
+    <circle cx="352" cy="364" r="46" fill="#2563eb" />
+    <path
+      d="M330 364l15 15 31-31"
+      fill="none"
+      stroke="#ffffff"
+      stroke-width="11"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+</svg>

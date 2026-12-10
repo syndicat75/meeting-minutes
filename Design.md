@@ -569,11 +569,37 @@ AI 일괄 전사 요청 (동시 2개 청크 제한 워커 풀로 순차/병렬 �
    - 개별 발언 단위로 [원문 복원] 지원.
    - 툴바에서 [AI 교정 원문 복원] 원클릭 시 사용자가 직접 수정한 내용은 안전하게 보존한 채 AI 교정 내용만 최초 AI 원본으로 일괄 롤백.
 
+---
 
+## 14. Windows PC 설치형 Progressive Web App (PWA) 아키텍처
 
+기존 React + Vite + Vercel 웹앱을 그대로 유지하면서 Windows Chrome / Microsoft Edge 브라우저에서 독립 실행형 데스크톱 프로그램(시작 메뉴, 바탕화면, 작업표시줄 고정)처럼 설치·실행할 수 있는 PWA 인프라를 통합했습니다.
 
+### 14.1. 구성 파일 및 모듈 분리
 
+- `vite.config.ts`: `vite-plugin-pwa` (`registerType: 'prompt'`) 기반 Web App Manifest 및 Workbox Service Worker 자동 생성 (`devOptions.enabled: true` 포함).
+- `src/config/pwaConfig.ts`: PWA 식별자, 앱 이름, 색상(`#0f172a` / `#f8fafc`), 쿨다운 기간, 창 제목 포맷터(`buildPwaWindowTitle`) 중앙 관리.
+- `src/hooks/usePWAInstall.ts`: `beforeinstallprompt` 이벤트 보관, `display-mode: standalone` 감지, `appinstalled` 처리 및 1회성 안내 배너 숨김 상태(`localStorage`) 제어.
+- `src/hooks/useOnlineStatus.ts`: `navigator.onLine` 기반 실시간 네트워크 연결 상태 추적.
+- `src/hooks/useDocumentTitle.ts`: 현재 화면(회의 목록 / 회의 편집 / 새 회의)에 따른 동적 Windows 창 제목 동기화.
+- `src/components/pwa/PWAInstallButton.tsx`: 헤더 내 `[PC 앱 설치]` 버튼 및 독립 실행 시 `"설치된 앱으로 실행 중"` 상태 배지 표시.
+- `src/components/pwa/PWAInstallBanner.tsx`: 비침투형 1회성 설치 안내 배너 (`[PC 앱 설치]` / `[나중에]`).
+- `src/components/pwa/PWAStatusAndUpdateToast.tsx`: `virtual:pwa-register/react` 기반 안전한 새 버전 업데이트 알림(녹음·작성 중 강제 새로고침 방지) 및 오프라인 최소 안내 UI.
+- `public/`: `icon.svg`, `icon-maskable.svg`, `pwa-192x192.png`, `pwa-512x512.png`, `pwa-maskable-512x512.png` (safe-zone 패딩 적용), `apple-touch-icon.png` (180x180), `favicon.ico`.
 
+### 14.2. 보안 및 캐싱 정책 분리 (Workbox Runtime Caching)
 
+- **정적 앱 셸 프리캐시**: `HTML`, `JS`, `CSS`, 앱 아이콘, Google Fonts만 캐시하여 빠른 초기 구동 및 오프라인 기본 UI 제공.
+- **민감/동적 요청 캐시 엄격 차단 (`NetworkOnly`)**:
+  - `/api/*` (OpenAI 전사, Gemini 요약/교정, 모든 POST/API 요청)
+  - Firebase Auth (`identitytoolkit.googleapis.com`, `securetoken.googleapis.com`)
+  - Firestore 데이터 (`firestore.googleapis.com`) — 회의록 데이터의 Source of Truth는 계속 **Firestore**
+  - Firebase Cloud Storage (`firebasestorage.googleapis.com`, `*.firebasestorage.app`) — 녹음 오디오·사진·전자서명 파일의 Source of Truth는 계속 **Firebase Storage**
+- **Vercel 배포 호환성 (`vercel.json`)**: `/sw.js` 및 `/manifest.webmanifest`에 `Cache-Control: public, max-age=0, must-revalidate` 헤더를 명시하여 구버전 서비스워커 고착 방지.
 
+### 14.3. PC 창 최적화 및 바로가기 (Shortcuts)
+
+- **Manifest Shortcuts**: `새 회의 작성` (`/?action=new-meeting`), `회의록 목록` (`/?action=list`) 지원.
+- **반응형 및 모달 안전 규격**: 1280x720 이상 데스크톱 레이아웃 유지, 좁은 창 크기에서 가로 스크롤(`overflow-x: hidden`) 차단 및 모달 최대 높이(`max-h-[90vh]`) 스크롤 보장.
+- **동적 Window Title**: 목록(`AI 회의록 관리`), 회의 편집(`{회의제목} - AI 회의록 관리`), 새 회의(`새 회의 - AI 회의록 관리`).
 
