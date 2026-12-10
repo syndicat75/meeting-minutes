@@ -30,6 +30,7 @@ import { PhotosTab } from './tabs/PhotosTab';
 import { AttendeesTab } from './tabs/AttendeesTab';
 import { FinalizePrintTab } from './tabs/FinalizePrintTab';
 import { logger } from '../../utils/logger';
+import { buildUnifiedTranscriptEntries } from '../../utils/transcriptNormalizer';
 
 interface MeetingDetailViewProps {
   meeting: Meeting;
@@ -61,6 +62,10 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
 
   const isFinalized = meeting.status === 'finalized';
   const isReadOnly = isFinalized;
+  const unifiedTranscriptCount = React.useMemo(
+    () => buildUnifiedTranscriptEntries(meeting).length,
+    [meeting.id, meeting.transcripts, meeting.manualEntries, meeting.meetingRows, meeting.speakerMapping, meeting.attendees]
+  );
 
   /**
    * 회의 부분 업데이트
@@ -237,7 +242,7 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
         >
           <MessageSquareText className="w-3.5 h-3.5" />
           <span>화자별 대화록</span>
-          {meeting.transcripts && meeting.transcripts.length > 0 && (
+          {unifiedTranscriptCount > 0 && (
             <span
               className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                 activeTab === 'transcript'
@@ -245,7 +250,7 @@ export const MeetingDetailView: React.FC<MeetingDetailViewProps> = ({
                   : 'bg-slate-200 text-slate-700'
               }`}
             >
-              {meeting.transcripts.length}
+              {unifiedTranscriptCount}
             </span>
           )}
         </button>

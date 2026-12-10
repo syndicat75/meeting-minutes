@@ -33,9 +33,14 @@ import {
   ArrowRight,
   ShieldCheck,
 } from 'lucide-react';
-import { Meeting, TranscriptSegment, Attendee } from '../../../types/meeting';
+import { Meeting, TranscriptSegment } from '../../../types/meeting';
 import { formatDuration } from '../../../utils/formatters';
 import { logger } from '../../../utils/logger';
+import {
+  buildUnifiedTranscriptEntries,
+  buildLegacyContentRowsFromMeetingRows,
+  resolveTranscriptSpeakerDisplayName,
+} from '../../../utils/transcriptNormalizer';
 import { SpeakerManagementModal } from '../transcript/SpeakerManagementModal';
 import { AiCorrectionReviewModal } from '../transcript/AiCorrectionReviewModal';
 import { CustomTermsModal } from '../transcript/CustomTermsModal';
@@ -82,7 +87,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   // 개별 발언의 사전-사후 비교(Diff) 펼침 상태
   const [comparingSegmentIds, setComparingSegmentIds] = useState<Set<string>>(new Set());
 
-  // 고유 화자 ID 목록 추출
+  // AI 화자 ID 목록 추출 (화자 과다 분리 감지 및 화자-참석자 매핑 전용)
   const uniqueSpeakers = useMemo(() => {
     const set = new Set<string>();
     (meeting.transcripts || []).forEach((seg) => {
@@ -108,20 +113,13 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
     );
   }, [meeting.transcripts]);
 
-  // 화자 ID를 참석자 이름으로 변환하는 헬퍼
+  /**
+   * 화자 ID를 참석자 이름으로 변환하는 헬퍼
+   * @param {string} speakerId 화자 ID
+   * @returns {string} 표시용 화자명
+   */
   const getSpeakerDisplayName = (speakerId: string): string => {
-    const mappedAttendeeId = meeting.speakerMapping?.[speakerId];
-    if (mappedAttendeeId) {
-      const attendee = meeting.attendees.find((a) => a.id === mappedAttendeeId);
-      if (attendee) {
-        return `${attendee.name} (${attendee.role || attendee.position || '참석자'})`;
-      }
-    }
-    const match = speakerId.match(/speaker_?(\d+)/i);
-    if (match) {
-      return `화자 ${match[1]}`;
-    }
-    return speakerId;
+    return resolveTranscriptSpeakerDisplayName(meeting, speakerId);
   };
 
   /**
@@ -173,20 +171,31 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   };
 
   /**
-   * 발언 수정 저장 (AI 전사 또는 직접 작성 발언)
+   * 발언 수정 저장 (AI 전사, 직접 작성 manualEntries 및 연동 meetingRows 동시 동기화)
+   * @param {string} itemId 수정 대상 항목 ID
    */
   const handleSaveEditing = (itemId: string) => {
     logger.info('Saving edited segment or entry text', { itemId });
 
-    const isAiSegment = (meeting.transcripts || []).some((s) => s.id === itemId);
+    const trimmedText = editingText.trim();
+    if (!trimmedText) {
+      logger.warn('Aborted saving empty transcript edit', { itemId });
+      return;
+    }
+
+    const targetItem = unifiedItems.find((item) => item.id === itemId);
+    const isAiSegment =
+      targetItem?.originCollection === 'transcripts' ||
+      (meeting.transcripts || []).some((s) => s.id === itemId);
+
     if (isAiSegment) {
       const updatedTranscripts = (meeting.transcripts || []).map((seg) => {
         if (seg.id === itemId) {
           const originalAiText = seg.originalAiText || seg.originalText || seg.text;
           return {
             ...seg,
-            text: editingText,
-            editedText: editingText,
+            text: trimmedText,
+            editedText: trimmedText,
             originalAiText,
             originalText: seg.originalText || originalAiText,
             isUserEdited: true,
@@ -198,17 +207,45 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
       });
       onUpdateMeeting({ transcripts: updatedTranscripts });
     } else {
-      const updatedEntries = (meeting.manualEntries || []).map((entry) => {
-        if (entry.id === itemId) {
+      const now = new Date().toISOString();
+      const partialUpdate: Partial<Meeting> = {};
+      const manualEntryId = targetItem?.linkedManualEntryId || itemId;
+
+      if (meeting.manualEntries && meeting.manualEntries.some((e) => e.id === manualEntryId)) {
+        partialUpdate.manualEntries = meeting.manualEntries.map((entry) => {
+          if (entry.id !== manualEntryId) return entry;
+          // 과거 버그로 남은 content 잔여 필드를 정리하고 표준 text 필드로 저장
+          const cleaned = { ...entry } as Record<string, any>;
+          delete cleaned.content;
           return {
-            ...entry,
-            content: editingText,
-            updatedAt: new Date().toISOString(),
-          };
-        }
-        return entry;
-      });
-      onUpdateMeeting({ manualEntries: updatedEntries });
+            ...cleaned,
+            text: trimmedText,
+            updatedAt: now,
+          } as typeof entry;
+        });
+      }
+
+      const linkedRowId = targetItem?.linkedRowId || `row_manual_${manualEntryId}`;
+      if (
+        meeting.meetingRows &&
+        meeting.meetingRows.some((r) => r.id === itemId || r.id === linkedRowId)
+      ) {
+        const updatedRows = meeting.meetingRows.map((row) => {
+          if (row.id === itemId || row.id === linkedRowId) {
+            return {
+              ...row,
+              content: trimmedText,
+              isUserEdited: true,
+              updatedAt: now,
+            };
+          }
+          return row;
+        });
+        partialUpdate.meetingRows = updatedRows;
+        partialUpdate.contentRows = buildLegacyContentRowsFromMeetingRows(updatedRows);
+      }
+
+      onUpdateMeeting(partialUpdate);
     }
 
     setEditingSegmentId(null);
@@ -279,74 +316,39 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   };
 
   /**
-   * 통합 대화록(AI 전사 + 직접 작성 발언) 목록 생성 (timestamp 기준 정렬)
+   * 통합 대화록(AI 전사 + 직접 작성 manualEntries + 연동 meetingRows) 목록 생성
    */
   const unifiedItems = useMemo(() => {
-    const items: Array<{
-      id: string;
-      kind: 'ai' | 'manual';
-      speakerId: string;
-      speakerName: string;
-      startSeconds: number;
-      endSeconds: number;
-      text: string;
-      originalAiText?: string;
-      originalText?: string;
-      editedText?: string;
-      correctionStatus?: string;
-      editedBy?: 'user' | 'ai_context' | 'none';
-      correctionReason?: string;
-      isUserEdited?: boolean;
-      needsReview?: boolean;
-      createdAt?: string;
-    }> = [];
+    logger.debug('Rebuilding unifiedItems in TranscriptTab', { meetingId: meeting.id });
+    return buildUnifiedTranscriptEntries(meeting);
+  }, [
+    meeting.id,
+    meeting.transcripts,
+    meeting.manualEntries,
+    meeting.meetingRows,
+    meeting.speakerMapping,
+    meeting.attendees,
+  ]);
 
-    // AI 전사 세그먼트 추가
-    (meeting.transcripts || []).forEach((seg) => {
-      items.push({
-        id: seg.id,
-        kind: 'ai',
-        speakerId: seg.speakerId,
-        speakerName: getSpeakerDisplayName(seg.speakerId),
-        startSeconds: seg.startSeconds || 0,
-        endSeconds: seg.endSeconds || (seg.startSeconds || 0) + 5,
-        text: seg.text,
-        originalAiText: seg.originalAiText,
-        originalText: seg.originalText,
-        editedText: seg.editedText,
-        correctionStatus: seg.correctionStatus,
-        editedBy: seg.editedBy,
-        correctionReason: seg.correctionReason,
-        isUserEdited: seg.isUserEdited,
-        needsReview: seg.needsReview,
-      });
-    });
+  // 출처별 건수 및 필터용 전체 화자(AI + 직접 작성) 목록
+  const aiItemCount = useMemo(
+    () => unifiedItems.filter((i) => i.source === 'ai').length,
+    [unifiedItems]
+  );
+  const manualItemCount = useMemo(
+    () => unifiedItems.filter((i) => i.source === 'manual').length,
+    [unifiedItems]
+  );
 
-    // 직접 작성 발언 항목 추가
-    (meeting.manualEntries || []).forEach((entry) => {
-      items.push({
-        id: entry.id,
-        kind: 'manual',
-        speakerId: `manual_${entry.speakerName}`,
-        speakerName: entry.speakerName,
-        startSeconds: entry.timestampSeconds || 0,
-        endSeconds: (entry.timestampSeconds || 0) + 10,
-        text: entry.content,
-        originalAiText: undefined,
-        isUserEdited: false,
-        needsReview: false,
-        createdAt: entry.createdAt,
-      });
-    });
-
-    // 시간순 정렬
-    return items.sort((a, b) => {
-      if (a.startSeconds !== b.startSeconds) {
-        return a.startSeconds - b.startSeconds;
+  const filterSpeakerOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    unifiedItems.forEach((item) => {
+      if (item.speakerId && !map.has(item.speakerId)) {
+        map.set(item.speakerId, item.speakerName);
       }
-      return (a.createdAt || '').localeCompare(b.createdAt || '');
     });
-  }, [meeting.transcripts, meeting.manualEntries, meeting.speakerMapping]);
+    return Array.from(map.entries()).map(([id, label]) => ({ id, label }));
+  }, [unifiedItems]);
 
   /**
    * 대화록 TXT 파일 다운로드
@@ -354,9 +356,11 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   const handleDownloadTxt = () => {
     logger.info('handleDownloadTxt called');
     const lines = unifiedItems.map((item) => {
-      const tag = item.kind === 'manual' ? '[직접작성]' : '[AI전사]';
-      const time = `[${formatDuration(item.startSeconds)} ~ ${formatDuration(item.endSeconds)}]`;
-      return `${time} ${tag} ${item.speakerName}: ${item.text}`;
+      const tag = item.source === 'manual' ? '[직접작성]' : '[AI전사]';
+      const catTag = item.category ? `[${item.category}] ` : '';
+      const time = `[${formatDuration(item.timestampSeconds)} ~ ${formatDuration(item.endSeconds)}]`;
+      const body = item.isEmptyText ? '(내용 없음)' : item.text;
+      return `${time} ${tag} ${catTag}${item.speakerName}: ${body}`;
     });
 
     const content =
@@ -377,16 +381,18 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
   // 필터링 적용
   const filteredItems = useMemo(() => {
     return unifiedItems.filter((item) => {
-      if (sourceFilter === 'ai' && item.kind !== 'ai') return false;
-      if (sourceFilter === 'manual' && item.kind !== 'manual') return false;
+      if (sourceFilter === 'ai' && item.source !== 'ai') return false;
+      if (sourceFilter === 'manual' && item.source !== 'manual') return false;
       if (speakerFilter !== 'all' && item.speakerId !== speakerFilter) return false;
       if (onlyNeedsReview && !item.needsReview) return false;
 
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
-        const inText = item.text.toLowerCase().includes(q);
-        const inSpeaker = item.speakerName.toLowerCase().includes(q);
-        if (!inText && !inSpeaker) return false;
+        const inText = (item.text || '').toLowerCase().includes(q);
+        const inSpeaker = (item.speakerName || '').toLowerCase().includes(q);
+        const inCategory = (item.category || '').toLowerCase().includes(q);
+        const inAgenda = (item.agendaTitle || '').toLowerCase().includes(q);
+        if (!inText && !inSpeaker && !inCategory && !inAgenda) return false;
       }
       return true;
     });
@@ -568,7 +574,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
             }`}
           >
             <Mic className="w-3 h-3" />
-            <span>AI 전사 ({(meeting.transcripts || []).length})</span>
+            <span>AI 전사 ({aiItemCount})</span>
           </button>
           <button
             type="button"
@@ -580,7 +586,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
             }`}
           >
             <Keyboard className="w-3 h-3" />
-            <span>직접 작성 ({(meeting.manualEntries || []).length})</span>
+            <span>직접 작성 ({manualItemCount})</span>
           </button>
         </div>
 
@@ -591,22 +597,22 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="발언 내용 또는 화자명 검색..."
+            placeholder="발언 내용, 화자명, 구분 검색..."
             className="w-full pl-9 pr-4 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:ring-1 focus:ring-blue-500 font-medium"
           />
         </div>
 
         <div className="flex items-center space-x-2 w-full md:w-auto">
-          {/* 화자별 필터 */}
+          {/* 화자별 필터 (AI 전사 화자 + 직접 작성 화자 통합) */}
           <select
             value={speakerFilter}
             onChange={(e) => setSpeakerFilter(e.target.value)}
             className="text-xs p-1.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium"
           >
             <option value="all">모든 화자</option>
-            {uniqueSpeakers.map((spk) => (
-              <option key={spk} value={spk}>
-                {getSpeakerDisplayName(spk)}
+            {filterSpeakerOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -636,7 +642,7 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
         <div className="space-y-3">
           {filteredItems.map((item) => {
             const isEditing = editingSegmentId === item.id;
-            const isManual = item.kind === 'manual';
+            const isManual = item.source === 'manual';
             const isAiCorrected = item.editedBy === 'ai_context' || item.correctionStatus === 'approved';
             const isShowingDiff = comparingSegmentIds.has(item.id);
             const originalSourceText = item.originalAiText || item.originalText;
@@ -675,23 +681,45 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
                       {item.speakerName}
                     </span>
 
+                    {/* 구분 / 안건 / 중요 배지 */}
+                    {item.category && (
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold">
+                        {item.category}
+                      </span>
+                    )}
+                    {item.agendaTitle && (
+                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-medium max-w-[200px] truncate" title={item.agendaTitle}>
+                        안건: {item.agendaTitle}
+                      </span>
+                    )}
+                    {item.isImportant && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                        ⭐ 중요
+                      </span>
+                    )}
+                    {isManual && item.isOfficial === false && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-500 text-[10px] font-medium">
+                        개인 메모
+                      </span>
+                    )}
+
                     {/* 오디오 타임스탬프 */}
                     {!isManual && onJumpAudioTime ? (
                       <button
                         type="button"
-                        onClick={() => onJumpAudioTime(item.startSeconds)}
+                        onClick={() => onJumpAudioTime(item.timestampSeconds)}
                         className="flex items-center space-x-1 text-slate-500 hover:text-blue-600 text-xs font-mono transition-colors"
                         title="해당 발언 시점부터 오디오 재생"
                       >
                         <Play className="w-3 h-3" />
-                        <span>{formatDuration(item.startSeconds)}</span>
+                        <span>{formatDuration(item.timestampSeconds)}</span>
                         <span>~</span>
                         <span>{formatDuration(item.endSeconds)}</span>
                       </button>
                     ) : (
                       <span className="flex items-center space-x-1 text-slate-400 text-xs font-mono">
                         <Clock className="w-3 h-3" />
-                        <span>{formatDuration(item.startSeconds)}</span>
+                        <span>{formatDuration(item.timestampSeconds)}</span>
                       </span>
                     )}
 
@@ -739,8 +767,8 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
                         </button>
                       )}
 
-                      {/* AI 교정 또는 수정된 경우: 개별 원문 복원 버튼 */}
-                      {(isAiCorrected || item.isUserEdited) && (
+                      {/* AI 교정 또는 수정된 경우: 개별 원문 복원 버튼 (AI 전사 항목만) */}
+                      {!isManual && (isAiCorrected || item.isUserEdited) && originalSourceText && (
                         <button
                           type="button"
                           onClick={() => handleRevertIndividualSegment(item.id)}
@@ -810,10 +838,11 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
                       rows={3}
                       value={editingText}
                       onChange={(e) => setEditingText(e.target.value)}
+                      placeholder="발언 내용을 입력하세요..."
                       className="w-full text-xs p-2.5 bg-slate-50 border border-blue-400 rounded-lg focus:outline-none focus:ring-1 focus:ring-blue-500"
                     />
                     <div className="flex items-center justify-between text-xs">
-                      {originalSourceText && (
+                      {!isManual && originalSourceText && (
                         <button
                           type="button"
                           onClick={() => handleRevertIndividualSegment(item.id)}
@@ -822,6 +851,11 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
                           <RotateCcw className="w-3 h-3" />
                           <span>AI 원본으로 되돌리기</span>
                         </button>
+                      )}
+                      {editingText.trim().length === 0 && (
+                        <span className="text-[11px] text-rose-600 font-medium">
+                          발언 내용을 입력해주세요.
+                        </span>
                       )}
                       <div className="flex items-center space-x-2 ml-auto">
                         <button
@@ -833,8 +867,9 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={editingText.trim().length === 0}
                           onClick={() => handleSaveEditing(item.id)}
-                          className="flex items-center space-x-1 px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded shadow-2xs"
+                          className="flex items-center space-x-1 px-3 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-semibold rounded shadow-2xs"
                         >
                           <Check className="w-3 h-3" />
                           <span>저장</span>
@@ -842,6 +877,10 @@ export const TranscriptTab: React.FC<TranscriptTabProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : item.isEmptyText ? (
+                  <p className="text-xs text-slate-400 italic leading-relaxed">
+                    (내용 없음)
+                  </p>
                 ) : (
                   <p className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap">
                     {item.text}

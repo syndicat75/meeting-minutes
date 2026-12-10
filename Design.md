@@ -603,3 +603,23 @@ AI 일괄 전사 요청 (동시 2개 청크 제한 워커 풀로 순차/병렬 �
 - **반응형 및 모달 안전 규격**: 1280x720 이상 데스크톱 레이아웃 유지, 좁은 창 크기에서 가로 스크롤(`overflow-x: hidden`) 차단 및 모달 최대 높이(`max-h-[90vh]`) 스크롤 보장.
 - **동적 Window Title**: 목록(`AI 회의록 관리`), 회의 편집(`{회의제목} - AI 회의록 관리`), 새 회의(`새 회의 - AI 회의록 관리`).
 
+---
+
+## 15. 화자별 대화록 통합 정규화 및 직접 작성(`manualEntries` ↔ `meetingRows`) 양방향 동기화 아키텍처
+
+직접 작성(`ManualEntryTab`) 항목은 `meeting.manualEntries[].text`에 저장되고, 범용 본문 표(`UniversalMeetingContent`) 항목은 `meeting.meetingRows[].content`에 저장되는 이원화 구조로 인해 발생하던 화자별 대화록(`TranscriptTab`) 본문 공백 오류 및 편집 불일치를 해결하기 위해 공통 정규화 계층을 도입했습니다.
+
+### 15.1. 공통 정규화 유틸리티 (`src/utils/transcriptNormalizer.ts`)
+- `normalizeTranscriptEntry(entry, options)`: AI 전사 세그먼트(`TranscriptSegment`), 직접 작성 발언(`ManualEntry`), 범용 회의록 행(`MeetingRow`)을 단일 표준 구조(`NormalizedTranscriptEntry`)로 정규화합니다.
+  - `manualEntries` 항목은 표준 `text` 필드를 우선 읽고, 이전 버전 편집으로 남아 있을 수 있는 `content` 필드까지 호환(`text ?? content ?? ''`) 처리합니다.
+  - `meetingRows` 항목은 `content` 필드를 우선 읽고 `text`까지 호환(`content ?? text ?? ''`) 처리합니다.
+- `buildUnifiedTranscriptEntries(meeting)`:
+  - `meeting.transcripts`(AI 전사), `meeting.manualEntries`(직접 작성), `meeting.meetingRows`(직접 작성/연동된 행, 템플릿 기본 플레이스홀더 `row_1`~`row_3` 제외)를 중복 없이(`row_manual_{entry.id}` 기준 병합·중복 제거) 통합하여 시간순/작성순 정렬합니다.
+  - 빈 본문 항목(`isEmptyText`)도 크래시 없이 안전하게 `(내용 없음)`으로 표기합니다.
+
+### 15.2. 실시간 양방향 수정 동기화
+- **`TranscriptTab.tsx`**: 인라인 수정 저장 시 `manualEntries[].text`를 갱신(레거시 `content` 잔여 키 정리)함과 동시에 연동된 `meetingRows`(`row_manual_{id}`) 및 `contentRows`를 즉시 동기화하며, 필터 드롭다운에 AI 화자와 직접 작성 화자를 모두 포함합니다.
+- **`ManualEntryTab.tsx`**: 발언 수정/삭제 시 연동된 `row_manual_{id}` 행도 자동 갱신·정리하며, `[본문 표(MeetingRows)로 연동]` 실행 시 중복 추가 대신 기존 연동 행을 업서트(Upsert)합니다.
+- **`UniversalMeetingContent.tsx`**: `row_manual_{id}` 행 수정 시 대응하는 `manualEntries` 항목의 `text`, `category`, `speakerName`, `agendaTitle`을 즉시 역동기화합니다.
+
+

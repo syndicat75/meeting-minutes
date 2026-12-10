@@ -67,6 +67,13 @@ import {
 import { requestComprehensiveMeetingSummary } from '../../../services/transcriptionClientService';
 import { formatDuration, formatSecondsToTime } from '../../../utils/formatters';
 import { logger } from '../../../utils/logger';
+import {
+  extractNormalizedTranscriptText,
+  convertManualEntryToMeetingRow,
+  syncUpdatedManualEntryToMeetingRows,
+  removeManualEntryFromMeetingRows,
+  buildLegacyContentRowsFromMeetingRows,
+} from '../../../utils/transcriptNormalizer';
 
 interface ManualEntryTabProps {
   meeting: Meeting;
@@ -424,10 +431,13 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
     if (editingEntryId) {
       // 수정 모드
+      let editedEntry: ManualEntry | null = null;
       const updated = currentEntries.map((item) => {
         if (item.id === editingEntryId) {
-          return {
-            ...item,
+          const cleaned = { ...item } as Record<string, any>;
+          delete cleaned.content;
+          editedEntry = {
+            ...(cleaned as ManualEntry),
             speakerId: selectedSpeakerId,
             speakerName,
             agendaId,
@@ -439,11 +449,21 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
             isImportant: isImportantSpeech,
             updatedAt: new Date().toISOString(),
           };
+          return editedEntry;
         }
         return item;
       });
 
-      triggerAutoSave({ manualEntries: updated });
+      const partialUpdate: Partial<Meeting> = { manualEntries: updated };
+      if (editedEntry) {
+        const syncedRows = syncUpdatedManualEntryToMeetingRows(meeting.meetingRows, editedEntry);
+        if (syncedRows) {
+          partialUpdate.meetingRows = syncedRows;
+          partialUpdate.contentRows = buildLegacyContentRowsFromMeetingRows(syncedRows);
+        }
+      }
+
+      triggerAutoSave(partialUpdate);
       setEditingEntryId(null);
     } else {
       // 신규 추가 모드
@@ -506,7 +526,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       setSelectedAgendaId('__none__');
     }
     setSelectedCategory(entry.category || '논의');
-    setSpeechText(entry.text);
+    setSpeechText(extractNormalizedTranscriptText(entry, 'manualEntries'));
     setIsOfficialSpeech(entry.isOfficial);
     setIsImportantSpeech(Boolean(entry.isImportant));
     setTimestampInput(
@@ -545,7 +565,13 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
     const updated = (meeting.manualEntries || []).filter((e) => e.id !== entryId);
     const reordered = updated.map((item, idx) => ({ ...item, order: idx }));
-    triggerAutoSave({ manualEntries: reordered });
+    const partialUpdate: Partial<Meeting> = { manualEntries: reordered };
+    const cleanedRows = removeManualEntryFromMeetingRows(meeting.meetingRows, entryId);
+    if (cleanedRows) {
+      partialUpdate.meetingRows = cleanedRows;
+      partialUpdate.contentRows = buildLegacyContentRowsFromMeetingRows(cleanedRows);
+    }
+    triggerAutoSave(partialUpdate);
 
     if (editingEntryId === entryId) {
       handleCancelEdit();
@@ -612,32 +638,31 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
       return;
     }
 
-    const existingRows = meeting.meetingRows || [];
+    const existingRows = [...(meeting.meetingRows || [])];
     const confirmed = window.confirm(
-      `총 ${currentEntries.length}개의 직접 작성 발언을 [요약 및 회의내용] 본문 표(MeetingRows)로 연동하시겠습니까?\n\n- 안건, 화자, 발언 내용 및 구분이 표 행 데이터로 변환되어 저장됩니다.\n- [요약 및 회의내용] 및 [최종 확정 및 인쇄] 표에 바로 반영됩니다.`
+      `총 ${currentEntries.length}개의 직접 작성 발언을 [요약 및 회의내용] 본문 표(MeetingRows)로 연동하시겠습니까?\n\n- 안건, 화자, 발언 내용 및 구분이 표 행 데이터로 변환되어 저장됩니다.\n- 이미 연동된 행은 중복 생성되지 않고 최신 내용으로 업데이트됩니다.`
     );
     if (!confirmed) return;
 
-    const newRows: MeetingRow[] = currentEntries.map((entry, idx) => ({
-      id: `row_manual_${entry.id}`,
-      order: existingRows.length + idx,
-      agendaId: entry.agendaId,
-      agendaTitle: entry.agendaTitle,
-      category: entry.category || '논의',
-      speakerId: entry.speakerId,
-      speakerName: entry.speakerName,
-      content: entry.text,
-      source: 'manual',
-      timestampSeconds: entry.timestampSeconds,
-      timeDisplay: typeof entry.timestampSeconds === 'number' ? formatDuration(entry.timestampSeconds) : undefined,
-      importance: entry.isImportant ? 'high' : 'medium',
-      isUserEdited: true,
-      createdAt: entry.createdAt,
-      updatedAt: entry.updatedAt,
-    }));
+    const mergedRows = [...existingRows];
+    currentEntries.forEach((entry) => {
+      const targetId = `row_manual_${entry.id}`;
+      const existingIdx = mergedRows.findIndex((r) => r.id === targetId);
+      if (existingIdx >= 0) {
+        mergedRows[existingIdx] = convertManualEntryToMeetingRow(
+          entry,
+          existingIdx,
+          mergedRows[existingIdx]
+        );
+      } else {
+        mergedRows.push(convertManualEntryToMeetingRow(entry, mergedRows.length));
+      }
+    });
 
+    const normalizedOrderRows = mergedRows.map((row, idx) => ({ ...row, order: idx }));
     triggerAutoSave({
-      meetingRows: [...existingRows, ...newRows],
+      meetingRows: normalizedOrderRows,
+      contentRows: buildLegacyContentRowsFromMeetingRows(normalizedOrderRows),
     });
 
     alert('회의록 본문 표로 성공적으로 연동되었습니다! [요약 및 회의내용] 탭에서 확인하실 수 있습니다.');
@@ -777,8 +802,9 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
     return (meeting.manualEntries || []).filter((item) => {
       if (searchTerm.trim()) {
         const term = searchTerm.toLowerCase();
-        const matchText = item.text.toLowerCase().includes(term);
-        const matchSpeaker = item.speakerName.toLowerCase().includes(term);
+        const resolvedBody = extractNormalizedTranscriptText(item, 'manualEntries');
+        const matchText = resolvedBody.toLowerCase().includes(term);
+        const matchSpeaker = (item.speakerName || '').toLowerCase().includes(term);
         const matchAgenda = (item.agendaTitle || '').toLowerCase().includes(term);
         if (!matchText && !matchSpeaker && !matchAgenda) return false;
       }
@@ -878,7 +904,7 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
         startSeconds: timeSec,
         timeLabel: typeof m.timestampSeconds === 'number' ? `[${formatDuration(m.timestampSeconds)}]` : '[시간 미지정]',
         speakerName: m.speakerName,
-        text: m.text,
+        text: extractNormalizedTranscriptText(m, 'manualEntries'),
         agendaTitle: m.agendaTitle,
         isImportant: m.isImportant,
         isOfficial: m.isOfficial,
@@ -1732,7 +1758,9 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
                             {/* 발언 본문 */}
                             <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap pl-6 font-sans">
-                              {entry.text}
+                              {extractNormalizedTranscriptText(entry, 'manualEntries') || (
+                                <span className="text-slate-400 italic">(내용 없음)</span>
+                              )}
                             </div>
                           </div>
                         ))
@@ -1866,7 +1894,9 @@ export const ManualEntryTab: React.FC<ManualEntryTabProps> = ({
 
                     {/* 발언 본문 */}
                     <div className="text-xs text-slate-800 leading-relaxed whitespace-pre-wrap pl-6 font-sans">
-                      {entry.text}
+                      {extractNormalizedTranscriptText(entry, 'manualEntries') || (
+                        <span className="text-slate-400 italic">(내용 없음)</span>
+                      )}
                     </div>
                   </div>
                 ))}

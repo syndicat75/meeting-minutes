@@ -48,6 +48,8 @@ import { MeetingRowEditModal } from './MeetingRowEditModal';
 import { TemplateModal } from './TemplateModal';
 import { AiStructureReviewModal } from './AiStructureReviewModal';
 import { requestAiMeetingStructure } from '../../../services/meetingStructureClientService';
+import { syncSavedMeetingRowToManualEntries } from '../../../utils/transcriptNormalizer';
+import { logger } from '../../../utils/logger';
 
 interface UniversalMeetingContentProps {
   meeting: Meeting;
@@ -151,8 +153,13 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
     setIsRowModalOpen(true);
   };
 
-  // 행 저장 (추가 또는 수정)
+  /**
+   * 행 저장 (추가 또는 수정) 및 연동된 직접 작성 발언 동기화
+   * @param {MeetingRow} savedRow 저장할 회의록 행
+   * @param {string} [newCategoryAdded] 새로 추가된 구분명
+   */
   const handleSaveRow = (savedRow: MeetingRow, newCategoryAdded?: string) => {
+    logger.info('UniversalMeetingContent handleSaveRow called', { rowId: savedRow.id });
     let updatedCategories = categories;
     if (newCategoryAdded && !categories.includes(newCategoryAdded)) {
       updatedCategories = [...categories, newCategoryAdded];
@@ -174,11 +181,21 @@ export const UniversalMeetingContent: React.FC<UniversalMeetingContentProps> = (
       order: i,
     }));
 
-    onUpdateMeeting({
+    const syncedManualEntries = syncSavedMeetingRowToManualEntries(
+      meeting.manualEntries,
+      savedRow
+    );
+
+    const partialUpdate: Partial<Meeting> = {
       meetingRows: updatedRows,
       contentRows: legacyContentRows,
       meetingCategories: updatedCategories,
-    });
+    };
+    if (syncedManualEntries) {
+      partialUpdate.manualEntries = syncedManualEntries;
+    }
+
+    onUpdateMeeting(partialUpdate);
   };
 
   // 행 삭제
