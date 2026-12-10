@@ -45,7 +45,9 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
     isFinalized: meeting.status === 'finalized',
   });
 
-  const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [printOrientation, setPrintOrientation] = useState<'portrait' | 'landscape'>(() =>
+    (meeting.meetingColumns?.filter((c) => c.visible).length ?? 3) >= 6 ? 'landscape' : 'portrait'
+  );
   const [includePhotosInPrint, setIncludePhotosInPrint] = useState<boolean>(true);
 
   const isOwner = meeting.ownerId === currentUserId || currentUserId === 'local_user';
@@ -93,6 +95,25 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
         { id: 'c_cnt', key: 'content', label: '회의 내용 및 심의 결과', type: 'longtext' as const, visible: true, order: 2 },
       ]
   ).filter((c) => c.visible);
+
+  // 인쇄/PDF에서는 화면용 사용자 지정 폭을 그대로 쓰지 않고
+  // 회의 내용 가독성을 최우선으로 상대 가중치를 다시 계산한다.
+  const PRINT_COLUMN_WEIGHTS: Record<string, number> = {
+    category: 10,
+    speakerName: 12,
+    agendaTitle: 14,
+    content: 34,
+    decision: 15,
+    actionItemTask: 15,
+    assignee: 7,
+    dueDate: 7,
+  };
+  const printColumnWeightTotal = visiblePrintCols.reduce(
+    (sum, col) => sum + (PRINT_COLUMN_WEIGHTS[col.key] ?? 10),
+    0
+  );
+  const getPrintColumnWidth = (key: string) =>
+    `${(((PRINT_COLUMN_WEIGHTS[key] ?? 10) / Math.max(printColumnWeightTotal, 1)) * 100).toFixed(2)}%`;
 
   const mergeCategoryCells = meeting.meetingViewConfig?.mergeCategoryCells ?? true;
   const categoryRowSpans: Record<number, number> = {};
@@ -189,6 +210,15 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
 
   return (
     <div className="space-y-8">
+      {/* 브라우저 인쇄/PDF의 실제 A4 방향을 선택값과 동기화 */}
+      <style>{`
+        @media print {
+          @page {
+            size: A4 ${printOrientation};
+            margin: 8mm;
+          }
+        }
+      `}</style>
       {/* 1. 확정 상태 및 누락 체크리스트 카드 (인쇄 시 숨김 no-print) */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-6 no-print">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
@@ -436,14 +466,19 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
           <h2 className="text-sm font-bold text-slate-900 mb-2">
             ■ 회의 내용 및 심의·의결 결과
           </h2>
-          <table className="w-full border-collapse border border-slate-900 text-xs">
+          <table className="print-meeting-content-table w-full border-collapse border border-slate-900 text-xs">
+            <colgroup>
+              {visiblePrintCols.map((col) => (
+                <col key={col.id} style={{ width: getPrintColumnWidth(col.key) }} />
+              ))}
+            </colgroup>
             <thead>
               <tr className="bg-slate-100 font-bold text-center">
                 {visiblePrintCols.map((col) => (
                   <th
                     key={col.id}
-                    style={{ width: col.width || 'auto' }}
-                    className="border border-slate-900 p-2"
+                    style={{ width: getPrintColumnWidth(col.key) }}
+                    className="border border-slate-900 p-2 align-middle whitespace-nowrap break-keep"
                   >
                     {col.label}
                   </th>
@@ -466,7 +501,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
                             <td
                               key={col.id}
                               rowSpan={rowSpan}
-                              className="border border-slate-900 p-2.5 font-bold text-slate-800 align-top text-center"
+                              className="border border-slate-900 p-2.5 font-bold text-slate-800 align-top text-center break-keep [overflow-wrap:break-word]"
                             >
                               {row.category}
                             </td>
@@ -478,7 +513,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
                           return (
                             <td
                               key={col.id}
-                              className="border border-slate-900 p-2.5 align-top font-semibold text-center whitespace-nowrap"
+                              className="border border-slate-900 p-2.5 align-top font-semibold text-center break-keep [overflow-wrap:break-word]"
                             >
                               {row.speakerName || '-'}
                             </td>
@@ -490,7 +525,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
                           return (
                             <td
                               key={col.id}
-                              className="border border-slate-900 p-2.5 whitespace-pre-wrap leading-relaxed align-top"
+                              className="print-content-cell border border-slate-900 p-2.5 whitespace-pre-wrap leading-relaxed align-top break-keep [overflow-wrap:break-word]"
                             >
                               {row.content}
                             </td>
@@ -514,7 +549,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
                           return (
                             <td
                               key={col.id}
-                              className="border border-slate-900 p-2.5 align-top font-semibold"
+                              className="border border-slate-900 p-2.5 align-top font-semibold whitespace-pre-wrap break-keep [overflow-wrap:break-word]"
                             >
                               {row.decision || '-'}
                             </td>
@@ -526,7 +561,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
                           return (
                             <td
                               key={col.id}
-                              className="border border-slate-900 p-2.5 align-top"
+                              className="border border-slate-900 p-2.5 align-top whitespace-pre-wrap break-keep [overflow-wrap:break-word]"
                             >
                               {row.actionItemTask || '-'}
                             </td>
@@ -538,7 +573,7 @@ export const FinalizePrintTab: React.FC<FinalizePrintTabProps> = ({
                           return (
                             <td
                               key={col.id}
-                              className="border border-slate-900 p-2.5 align-top text-center whitespace-nowrap"
+                              className="border border-slate-900 p-2.5 align-top text-center break-keep [overflow-wrap:break-word]"
                             >
                               {row.assignee || '-'}
                             </td>
