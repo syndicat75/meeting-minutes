@@ -462,36 +462,9 @@ export function createDefaultMeeting(
     { id: 'att_1', role: '주관자', position: '팀장', name: authorName || '홍길동', order: 0, signatures: [] },
   ];
 
-  const defaultContentRows: MeetingContentRow[] = [
-    {
-      id: 'row_1',
-      category: '보고사항',
-      content: '전회 회의 결정사항 이행 점검 및 주요 진행 현황 보고',
-      order: 0,
-    },
-    {
-      id: 'row_2',
-      category: '논의',
-      content: '1. 신규 분기 업무 계획 및 현안 이슈 검토\n2. 부서 간 협조 사항 및 프로세스 개선 방안 논의',
-      order: 1,
-    },
-    {
-      id: 'row_3',
-      category: '결정사항',
-      content: '- 안건별 개선 추진안 확정\n- 부서별 세부 실행 계획 수립 및 차기 회의 보고',
-      order: 2,
-    },
-  ];
-
-  const defaultMeetingRows: MeetingRow[] = defaultContentRows.map((cr, idx) => ({
-    id: cr.id,
-    order: idx,
-    category: cr.category,
-    speakerName: authorName,
-    content: cr.content,
-    source: 'manual',
-    isUserEdited: true,
-  }));
+  // 신규 회의는 실제 입력/전사 내용이 생길 때까지 본문을 비워 둔다.
+  const defaultContentRows: MeetingContentRow[] = [];
+  const defaultMeetingRows: MeetingRow[] = [];
 
   return {
     id: newId,
@@ -502,7 +475,7 @@ export function createDefaultMeeting(
     location: '본사 대회의실',
     department: '경영지원본부',
     author: authorName,
-    agenda: '부서별 주요 현안 공유 및 분기 실행 계획 심의',
+    agenda: '',
     status: 'draft',
     currentVersion: 1,
     ownerId: ownerUid,
