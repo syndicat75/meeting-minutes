@@ -273,11 +273,6 @@ export const BUILT_IN_MEETING_TEMPLATES: MeetingTemplate[] = [
       { ...STANDARD_OPTIONAL_COLUMNS.find((c) => c.key === 'assignee')!, visible: true },
       { ...STANDARD_OPTIONAL_COLUMNS.find((c) => c.key === 'dueDate')!, visible: true },
     ],
-    defaultAgendas: [
-      { title: '주요 부서별 진행 현황 공유', order: 0 },
-      { title: '현안 및 이슈 해결 방안 논의', order: 1 },
-      { title: '결정사항 및 후속 과업 확정', order: 2 },
-    ],
     defaultPrintViewMode: 'standard',
     mergeCategoryCells: true,
   },
@@ -494,6 +489,28 @@ export function deleteUserCustomTemplate(templateId: string): boolean {
   }
 }
 
+// 이전 버전의 자동 삽입 예시 중 원본 ID·구분·내용이 모두 같은 행만 식별한다.
+// 사용자가 추가하거나 수정한 값, 근거, 확정 기록은 보존한다.
+const LEGACY_SAMPLE_ROWS = [
+  { id: 'row_1', category: '보고사항', content: '전회 회의 결정사항 이행 점검 및 주요 진행 현황 보고', order: 0 },
+  { id: 'row_2', category: '논의', content: '1. 신규 분기 업무 계획 및 현안 이슈 검토\n2. 부서 간 협조 사항 및 프로세스 개선 방안 논의', order: 1 },
+  { id: 'row_3', category: '결정사항', content: '- 안건별 개선 추진안 확정\n- 부서별 세부 실행 계획 수립 및 차기 회의 보고', order: 2 },
+];
+
+function isLegacySampleRow(row: MeetingContentRow | MeetingRow, author: string): boolean {
+  const sample = LEGACY_SAMPLE_ROWS.find((s) =>
+    row.id === s.id && row.category === s.category && row.content === s.content && row.order === s.order
+  );
+  if (!sample) return false;
+  return Object.entries(row).every(([key, value]) => {
+    if (['id', 'category', 'content', 'order'].includes(key)) return true;
+    if (key === 'speakerName') return value === author || value === '';
+    if (key === 'source') return value === 'manual';
+    if (key === 'isUserEdited') return value === true;
+    return value === undefined || value === null || value === '';
+  });
+}
+
 /**
  * 기존 회의(Legacy) 또는 신규 회의의 meetingRows, categories, columns, viewConfig를
  * 비파괴 방식으로 100% 안전하게 보장하는 정규화 함수.
@@ -501,6 +518,29 @@ export function deleteUserCustomTemplate(templateId: string): boolean {
  */
 export function ensureMeetingUniversalFields(meeting: Meeting): Meeting {
   if (!meeting) return meeting;
+
+  // 확정/서명 이력이 없는 초안에서만 수정되지 않은 자동 예시를 정리한다.
+  if (meeting.status === 'draft' && !(meeting.versionHistory || []).length &&
+      !(meeting.attendees || []).some((a) => (a.signatures || []).length > 0)) {
+    const originalRows = meeting.meetingRows || [];
+    const sampleIds = new Set(originalRows
+      .filter((r) => isLegacySampleRow(r, meeting.author))
+      .map((r) => r.id));
+    const preservedIds = new Set(originalRows
+      .filter((r) => !isLegacySampleRow(r, meeting.author))
+      .map((r) => r.id));
+    const legacyRows = meeting.contentRows || [];
+    const filteredLegacyRows = legacyRows.filter((r) =>
+      preservedIds.has(r.id) || !isLegacySampleRow(r, meeting.author)
+    );
+    // 레거시 쪽에서 별도로 변경한 본문은 자동 삭제하지 않는다.
+    const filteredRows = originalRows.filter((r) =>
+      !sampleIds.has(r.id) || filteredLegacyRows.some((cr) => cr.id === r.id)
+    );
+    if (filteredRows.length !== originalRows.length || filteredLegacyRows.length !== legacyRows.length) {
+      meeting = { ...meeting, meetingRows: filteredRows, contentRows: filteredLegacyRows };
+    }
+  }
 
   // 1. 카테고리(구분) 목록 보장 (기본 공통 구분 포함 및 기존 데이터 완벽 보존)
   let meetingCategories = meeting.meetingCategories;
