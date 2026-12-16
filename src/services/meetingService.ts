@@ -159,7 +159,7 @@ export async function fetchMeetings(userUid: string = 'local_user'): Promise<Mee
     logger.info('Using local storage filter for fetchMeetings', { userUid });
     return local.filter(
       (m) => !m.isDeleted && (isLocalDraftMeeting(m) || m.ownerId === userUid || (m.permissions && m.permissions[userUid]))
-    );
+    ).map((m) => ensureMeetingUniversalFields(m));
   }
 
   try {
@@ -233,7 +233,7 @@ export async function getMeetingById(meetingId: string, userUid: string): Promis
   if (!db) {
     const local = getLocalMeetings();
     const found = local.find((m) => m.id === meetingId && !m.isDeleted);
-    return found || null;
+    return found ? ensureMeetingUniversalFields(found) : null;
   }
 
   try {
@@ -255,12 +255,13 @@ export async function getMeetingById(meetingId: string, userUid: string): Promis
       throw new Error('이 회의에 접근할 수 있는 권한이 없습니다.');
     }
 
-    return { ...meeting, id: docSnap.id };
+    return ensureMeetingUniversalFields({ ...meeting, id: docSnap.id });
   } catch (err: any) {
     logger.error('getMeetingById error', { meetingId, message: err?.message });
     // 로컬 백업 확인
     const local = getLocalMeetings();
-    return local.find((m) => m.id === meetingId) || null;
+    const found = local.find((m) => m.id === meetingId);
+    return found ? ensureMeetingUniversalFields(found) : null;
   }
 }
 
